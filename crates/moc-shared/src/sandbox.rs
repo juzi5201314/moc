@@ -28,6 +28,18 @@ impl ShellNetwork {
         self == Self::Open
     }
 
+    /// 各平台记录失败、权限查询和终端自检共用同一个组合名。
+    pub fn probe_key(self, mode: SessionPermission) -> &'static str {
+        use SessionPermission::{Workspace, WorkspaceOnly};
+        match (mode, self) {
+            (Workspace, Self::Off) => "workspace-offline",
+            (WorkspaceOnly, Self::Off) => "workspace-only-offline",
+            (Workspace, Self::Loopback) => "workspace-loopback",
+            (WorkspaceOnly, Self::Loopback) => "workspace-only-loopback",
+            _ => mode.as_str(),
+        }
+    }
+
     pub fn label(self) -> std::borrow::Cow<'static, str> {
         use moc_i18n::t;
         match self {
@@ -99,8 +111,9 @@ pub struct SandboxSupport {
     pub pty_modes: Vec<(SessionPermission, ShellNetwork)>,
     /// 普通工作区内实际启动另一层隔离。失败仅用于诊断，不影响外层命令。
     pub nested_workspace: Option<Result<(), String>>,
-    #[serde(skip)]
-    pub failures: Vec<(&'static str, String)>,
+    /// 共享 Core 也要把失败原因交给终端的 /doctor。旧快照没有此字段。
+    #[serde(default)]
+    pub failures: Vec<(String, String)>,
     /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
     pub modes: Vec<SessionPermission>,
     /// Linux 下 bwrap 是否支持 `--overlay` 且探测通过。
@@ -143,11 +156,21 @@ impl SandboxSupport {
     pub fn supports(&self, mode: SessionPermission) -> bool {
         self.modes.contains(&mode.sandbox_mode())
     }
+    /// Linux 的基础工作区未启动时不会执行后续网络探测；原生后端也可能在探测前失败。
+    pub fn workspace_failure(
+        &self,
+        mode: SessionPermission,
+        network: ShellNetwork,
+    ) -> Option<&str> {
+        self.failure(network.probe_key(mode))
+            .or_else(|| self.failure(mode.as_str()))
+            .or_else(|| self.failure("backend"))
+    }
 
     pub fn failure(&self, capability: &str) -> Option<&str> {
         self.failures
             .iter()
-            .find(|(key, _)| *key == capability)
+            .find(|(key, _)| key == capability)
             .map(|(_, reason)| reason.as_str())
     }
 
@@ -190,7 +213,11 @@ impl SandboxSupport {
             .collect::<Vec<_>>();
         if !pty.is_empty() {
             details.push(t!("core.sandbox.terminal", modes = pty.join(", ")).into_owned());
-        } else if self.failure("pty").is_none() {
+        } else if !self
+            .failures
+            .iter()
+            .any(|(key, _)| key == "pty" || key.ends_with("-pty"))
+        {
             details.push(t!("core.sandbox.terminal_unchecked").into_owned());
         }
         details.extend(self.policy_notes.iter().cloned());

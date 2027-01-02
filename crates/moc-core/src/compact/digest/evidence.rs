@@ -5,17 +5,19 @@ use std::fmt::Write;
 
 use moc_llm::{ContentPart, Role};
 use moc_protocol::methods::JobInfo;
-use moc_protocol::{ToolDiff, ToolStatus, TranscriptEntry};
+use moc_protocol::{ToolDiff, ToolStatus};
 
 use super::AskHistory;
 use super::{
     MAX_ACTIVITY_CHARS, MAX_PROMPT_COMMANDS, MAX_PROMPT_FILES, MAX_PROMPT_TODOS, todo_lines,
 };
-use crate::compact::{TokenCounter, guard, replay, shake, sparse};
+use crate::compact::{TokenCounter, replay, shake};
 use crate::session::entries::{ToolEvidence, ToolRecovery};
 use crate::session::state::SessionState;
 use crate::session::stored::StoredEntry;
 use crate::tools::job::wire;
+
+mod quotes;
 
 /// 只反序列化定位字段，忽略大的补丁、文件正文和脚本。
 #[derive(serde::Deserialize)]
@@ -500,107 +502,6 @@ impl Evidence {
         }
         out.push_str(END_TURNS);
         out
-    }
-
-    /// 从重置边界到尾部之间的源记录重建摘录，不递归引用摘要。
-    pub(crate) fn append_quotes(
-        &self,
-        state: &SessionState,
-        end: usize,
-        recent: u32,
-        summary: &mut String,
-    ) {
-        let Some(log) = &self.timeline else { return };
-        // 工具摘录与对话分开计费。小窗口连包装都放不下时不附带原文。
-        let budget = u64::from(recent / 8).min(2048);
-        let overhead = log.counter.count(QUOTES) + log.counter.count(END_QUOTES);
-        if budget <= overhead {
-            return;
-        }
-        // 给裁剪阶段保下来的整份短表和失败详情单留一半。否则下一次摘要会再次丢失它们。
-        let mut documents = (budget - overhead) / 2;
-        // 只列出差异供续做时核实，不为此重写摘要或挤占整表额度。
-        let budget = budget - overhead - documents;
-        let (cost, revision) = guard::revision_gap(state, summary)
-            .map(|note| (log.counter.count(&note), note))
-            .filter(|(cost, _)| *cost <= budget / 2)
-            .unwrap_or_default();
-        let budget = budget - cost;
-        let entries = || replay::context_entries(state, state.reset_start..end);
-        let mut rows = Vec::new();
-        let mut add = |budget: &mut u64, index, source, entry: &TranscriptEntry, text: &str| {
-            // 只带回完整结果。长粘贴和工具预览不能截取首尾后冒充完整原话。
-            if *budget == 0 || text.is_empty() {
-                return;
-            }
-            let row = (index, source, &entry.id, text);
-            if let Some(line) = evidence_row(log.counter, budget, row) {
-                rows.push((index, line));
-            }
-        };
-        // 首次失败和小型基准值易被后续成功回执挤出；模板中的例外则取最近一批。
-        let mut failures = budget / 4;
-        let mut observations = budget / 4;
-        let mut exceptions = budget / 2;
-        // 先用已缓存的成本排除长正文，避免为找几条短回执反复解码旧工具日志。
-        let short_tools = || {
-            entries().filter(|(i, e)| {
-                e.message.role == Role::Tool && state.transcript_token_counts[*i] <= 1024
-                    // 结构化回答由问答块统一提供，不能从普通输出摘录复活旧值。
-                    && !matches!(state.entries[state.log_index(*i)].evidence(), Some(ToolEvidence::Ask(_)))
-            })
-        };
-        for (i, entry) in short_tools() {
-            if failures == 0 && observations == 0 && documents == 0 {
-                break;
-            }
-            entry.message.content.with_parts(|parts| {
-                for part in parts {
-                    let ContentPart::ToolResult(r) = part else {
-                        continue;
-                    };
-                    if shake::is_pruned(&r.content) || r.content.starts_with(sparse::EXCEPTIONS) {
-                        continue;
-                    }
-                    let source = if r.is_error { "error" } else { "output" };
-                    if r.content.len() > 512 {
-                        if r.images.is_empty() {
-                            add(&mut documents, i, source, entry, &r.content);
-                        }
-                    } else {
-                        let pool = if r.is_error {
-                            &mut failures
-                        } else {
-                            &mut observations
-                        };
-                        add(pool, i, source, entry, &r.content);
-                    }
-                }
-            });
-        }
-        for (i, entry) in short_tools().rev() {
-            if exceptions == 0 {
-                break;
-            }
-            entry.message.content.with_parts(|parts| {
-                for part in parts {
-                    if let ContentPart::ToolResult(r) = part
-                        && let Some(text) = r.content.strip_prefix(sparse::EXCEPTIONS)
-                    {
-                        add(&mut exceptions, i, "atypical output", entry, text);
-                    }
-                }
-            });
-        }
-        if !revision.is_empty() || !rows.is_empty() {
-            rows.sort_by_key(|(index, _)| *index);
-            summary.push_str(QUOTES);
-            summary.push_str(&revision);
-            for (_, line) in rows {
-                summary.push_str(&line);
-            }
-            summary.push_str(END_QUOTES);
-        }
     }
 
     /// 回执仅进入用户级历史数据，不把命令输出提升为宿主指令。每次用原始日志重建，不递归累加。

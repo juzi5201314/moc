@@ -420,7 +420,7 @@ it.each([10, 25])(
     for (const listener of clientListeners.status) listener("offline");
     reply.reject(new RpcError(ErrorCode.ConnectionClosed, "断线"));
     await sending;
-    // 工作树等局部补丁可能沿用旧视图的时间，不能替代重连后的列表或快照。
+    // 工作树等局部更新可能带有过期时间戳，重连后以列表或快照为准。
     useSessions.getState().patch({ ...a, title: "更新标题" });
     expect.soft(sidebarIds()).toEqual([a.id, b.id]);
     vi.mocked(rpc.call).mockResolvedValueOnce({
@@ -1335,7 +1335,6 @@ it("openSession 在提交快照前并行预热最新轮含中间正文的分页�
   expect(requestedOffsets.sort((a, b) => a - b)).toEqual([0, 24]);
   expect(useTranscript.getState().bySession[target.id]).toBeTruthy();
 
-  // 再次读取同一工作页应直接命中前端内存缓存，不再重复发起 RPC。
   const callsBefore = vi.mocked(rpc.call).mock.calls.length;
   const cached = await readHistoryView(target.id, {
     kind: "work",

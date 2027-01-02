@@ -291,7 +291,9 @@ fn grep_suggestions(paths: &[Option<String>], mut shape: GrepShape) -> Option<Ve
         builder.build().ok()?;
     }
     let mut out = Vec::new();
-    for path in paths {
+    // 资源 URI 由各自的路由器处理，只合并相邻的本地搜索根。
+    let local = |p: &Option<String>| !p.as_deref().is_some_and(crate::resources::is_resource_uri);
+    for roots in paths.chunk_by(|a, b| local(a) && local(b)) {
         let mut args = Map::new();
         if let Some(case) = shape.case {
             args.insert("case".into(), case.into());
@@ -317,8 +319,18 @@ fn grep_suggestions(paths: &[Option<String>], mut shape: GrepShape) -> Option<Ve
         if shape.literal && shape.patterns.len() == 1 {
             args.insert("literal".into(), true.into());
         }
-        if let Some(path) = path {
-            args.insert("path".into(), path.clone().into());
+        match roots {
+            [None] => {}
+            [Some(path)] => {
+                args.insert("path".into(), path.clone().into());
+            }
+            _ => {
+                let paths = roots
+                    .iter()
+                    .map(|p| p.as_deref().unwrap_or("."))
+                    .collect::<Vec<_>>();
+                args.insert("paths".into(), paths.into());
+            }
         }
         if let [pattern] = shape.patterns.as_slice() {
             args.insert("pattern".into(), pattern.clone().into());

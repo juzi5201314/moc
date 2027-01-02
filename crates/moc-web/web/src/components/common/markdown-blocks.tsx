@@ -1,4 +1,4 @@
-// 正文里的 SVG、代码和表格操作。弹窗只渲染内容，不再次注册正文、批注或操作入口。
+// 放大预览只渲染内容，避免重复注册正文选区、批注和操作入口。
 import { CopyIcon, DownloadIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
 import {
   type ReactNode,

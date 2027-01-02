@@ -414,10 +414,17 @@ html[data-modal-backdrop="true"] [data-moc-app-frame] {
   filter: blur(2px);
 }
 
-/* iOS 聚焦小字号编辑器时会自动放大页面，改变可视视口的缩放比例。 */
+/* iOS 聚焦小字号输入控件时会自动放大页面，改变可视视口的缩放比例。 */
 @supports (-webkit-touch-callout: none) {
   .moc-composer-input {
     font-size: max(1rem, var(--moc-font-size));
+  }
+  @media (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select {
+      font-size: max(1rem, 16px);
+    }
   }
 }
 
@@ -909,6 +916,12 @@ html[data-modal-backdrop="true"] [data-moc-app-frame] {
 .moc-prose [data-streamdown="code-block"]:focus-within [data-streamdown="code-block-actions"] {
   opacity: 1;
   pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse) {
+  .moc-prose [data-streamdown="code-block-actions"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .moc-prose [data-streamdown="code-block-copy-button"] {
   display: grid;

@@ -1,7 +1,3 @@
-// 基于 Excalidraw 的矢量画板主弹窗：
-// 复用 Excalidraw 原生画布交互（图形/箭头/正交折线/手绘/文字/贴图无损裁剪/素材库/快捷键），
-// 集成 moc 的底图标注、Image Playground 固定比例画幅、一键 ELK 重排、版本保存与本地草稿恢复。
-
 import { Excalidraw, getSceneVersion, MainMenu, restoreElements } from "@excalidraw/excalidraw";
 import type {
   AppState,
@@ -9,32 +5,22 @@ import type {
   ExcalidrawImperativeAPI,
   UIOptions,
 } from "@excalidraw/excalidraw/types";
-import {
-  CheckIcon,
-  DownloadIcon,
-  LayoutGridIcon,
-  Maximize2Icon,
-  Minimize2Icon,
-  SaveIcon,
-  XIcon,
-} from "lucide-react";
+import { DownloadIcon, LayoutGridIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FadePresence } from "@/components/common/motion";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { downloadBlob } from "@/lib/download";
 import { useI18n, useT } from "@/lib/i18n";
 import { slugifySketchName } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
-import { cn } from "@/lib/utils";
 import { usePrefs } from "@/store/prefs";
 import type { SketchOpenRequest } from "@/store/sketch";
 import { clearSketchDraft, loadSketchDraft, saveSketchDraft } from "./codec";
 import { autoLayoutDocument } from "./compiler";
 import { exportDocumentToFullExcalidrawJson, exportDocumentToPng } from "./excalidraw-runtime";
 import { createBackgroundImageDocument, hydrateDocumentFiles } from "./image-files";
+import { SketchFrame } from "./sketch-frame";
 import { fromWebSketchStyle, stylePresetDefaults } from "./theme";
 import {
   ASPECT_DIMENSIONS,
@@ -129,7 +115,7 @@ export default function SketchDialog({
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const fileRefsMapRef = useRef<Map<string, string>>(new Map());
-  const initialVersionRef = useRef<number | null>(null);
+  const lastSceneRef = useRef<{ version: number; background: string } | null>(null);
   const draftTimerRef = useRef<number | null>(null);
 
   const isFixedCanvas =
@@ -158,8 +144,6 @@ export default function SketchDialog({
   );
   const [canAutoLayout, setCanAutoLayout] = useState(false);
   const [autoLayoutRunning, setAutoLayoutRunning] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmMode, setConfirmMode] = useState<SketchConfirmMode>(
     request.allowReplace ? "replace" : "append",
@@ -180,7 +164,7 @@ export default function SketchDialog({
           ? "dark"
           : "light");
 
-  // 异步水合初始文档或底图，保证 Excalidraw 首次挂载即拥有完整场景与图片缓存
+  // 首次挂载 Excalidraw 前先加载文档和底图。
   useEffect(() => {
     let cancelled = false;
     fileRefsMapRef.current.clear();
@@ -329,20 +313,21 @@ export default function SketchDialog({
         if (request.backgroundImage) {
           api.setActiveTool({ type: "arrow" });
         }
-        initialVersionRef.current = getSceneVersion(els);
       });
     },
     [request.backgroundImage],
   );
 
   const handleChange = useCallback(
-    (elements: readonly Record<string, unknown>[], _appState: AppState, _files: BinaryFiles) => {
+    (elements: readonly Record<string, unknown>[], appState: AppState) => {
+      // 工具切换、移动指针和缩放也会触发 onChange，不应重置草稿计时或将已保存版本标成脏。
       const version = getSceneVersion(elements as never);
-      if (initialVersionRef.current === null) {
-        initialVersionRef.current = version;
-      } else if (version !== initialVersionRef.current) {
+      const background = appState.viewBackgroundColor;
+      const previous = lastSceneRef.current;
+      if (previous?.version === version && previous.background === background) return;
+      lastSceneRef.current = { version, background };
+      if (previous) {
         setDirty(true);
-        setConfirmDiscard(false);
         setRecoverableDraft(null);
       }
 
@@ -359,7 +344,7 @@ export default function SketchDialog({
       ).length;
       setCanAutoLayout(shapeCount >= 2);
 
-      if (isNewBlankFlow && version !== initialVersionRef.current) {
+      if (isNewBlankFlow && previous) {
         if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
         draftTimerRef.current = window.setTimeout(() => {
           saveSketchDraft(draftScope, snapshotDocument());
@@ -369,19 +354,11 @@ export default function SketchDialog({
     [isNewBlankFlow, draftScope, snapshotDocument],
   );
 
-  const handleCloseClean = useCallback(() => {
-    setConfirmDiscard(false);
-    onClose();
-  }, [onClose]);
-
-  const handleRequestClose = useCallback(() => {
-    if (!dirty || confirmDiscard) {
-      if (isNewBlankFlow && confirmDiscard) clearSketchDraft(draftScope);
-      handleCloseClean();
-      return;
-    }
-    setConfirmDiscard(true);
-  }, [dirty, confirmDiscard, isNewBlankFlow, draftScope, handleCloseClean]);
+  const resetChanges = useCallback(() => {
+    if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+    if (isNewBlankFlow) clearSketchDraft(draftScope);
+    setDirty(false);
+  }, [isNewBlankFlow, draftScope]);
 
   const handleRestoreDraft = useCallback(async () => {
     if (!recoverableDraft || !apiRef.current) return;
@@ -402,8 +379,9 @@ export default function SketchDialog({
     apiRef.current.updateScene({ elements: restored });
     apiRef.current.scrollToContent(restored, { fitToContent: true, animate: false });
     setRecoverableDraft(null);
+    if (isFixedCanvas) setAspect(detectAspectFromDoc(hydrated));
     setDirty(true);
-  }, [recoverableDraft, request.sessionId]);
+  }, [recoverableDraft, request.sessionId, isFixedCanvas]);
 
   const handleDismissDraft = useCallback(() => {
     clearSketchDraft(draftScope);
@@ -492,23 +470,14 @@ export default function SketchDialog({
     try {
       const payload = await buildConfirmPayload();
       await request.onConfirm(payload);
-      if (isNewBlankFlow) clearSketchDraft(draftScope);
-      handleCloseClean();
+      resetChanges();
+      onClose();
     } catch (error) {
       toast.error(t("sk.export_failed", { error: String(error) }));
     } finally {
       setSubmitting(false);
     }
-  }, [
-    canSubmit,
-    submitting,
-    buildConfirmPayload,
-    request,
-    isNewBlankFlow,
-    draftScope,
-    handleCloseClean,
-    t,
-  ]);
+  }, [canSubmit, submitting, buildConfirmPayload, request, resetChanges, onClose, t]);
 
   const handleSaveVersion = useCallback(async () => {
     if (!request.onSaveVersion || !canSubmit || submitting) return;
@@ -516,6 +485,7 @@ export default function SketchDialog({
     try {
       const payload = await buildConfirmPayload();
       await request.onSaveVersion(payload);
+      resetChanges();
     } catch (error) {
       toast.error(t("sk.save_version_failed", { error: String(error) }), {
         position: "bottom-center",
@@ -523,275 +493,91 @@ export default function SketchDialog({
     } finally {
       setSubmitting(false);
     }
-  }, [request, canSubmit, submitting, buildConfirmPayload, t]);
-
-  const renderTopRightUI = useCallback(
-    () => (
-      <div className="flex items-center gap-1.5">
-        {isFixedCanvas && (
-          <div className="hidden items-center gap-0.5 rounded-lg bg-accent/80 p-0.5 sm:flex">
-            {ASPECT_OPTIONS.map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                onClick={() => handleChangeAspect(opt)}
-                className={cn(
-                  "rounded-md px-2 py-1 text-2xs font-medium tabular-nums transition-colors",
-                  aspect === opt
-                    ? "bg-background text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {canAutoLayout && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={autoLayoutRunning}
-                onClick={() => void handleAutoLayout()}
-                className="h-8 gap-1 px-2.5 text-xs"
-              >
-                <LayoutGridIcon className="size-3.5" />
-                <span className="hidden sm:inline">{t("sk.auto_layout")}</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("sk.auto_layout")}</TooltipContent>
-          </Tooltip>
-        )}
-
-        {request.allowReplace && (
-          <div className="flex items-center rounded-lg bg-accent/80 p-0.5">
-            {(["replace", "append"] as const).map((mode) => (
-              <Tooltip key={mode}>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmMode(mode)}
-                    className={cn(
-                      "rounded-md px-2 py-1 text-xs font-medium capitalize transition-colors",
-                      confirmMode === mode
-                        ? "bg-background text-foreground"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {mode}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {mode === "replace" ? t("sk.mode_replace_hint") : t("sk.mode_append_hint")}
-                </TooltipContent>
-              </Tooltip>
-            ))}
-          </div>
-        )}
-
-        {request.onSaveVersion && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={!canSubmit || submitting}
-                onClick={() => void handleSaveVersion()}
-                className="h-8 gap-1 px-2.5 text-xs"
-              >
-                <SaveIcon className="size-3.5" />
-                <span className="hidden md:inline">{t("sk.save_version")}</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("sk.save_version_hint")}</TooltipContent>
-          </Tooltip>
-        )}
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              size="xs"
-              variant="default"
-              disabled={!canSubmit || submitting}
-              onClick={() => void handleConfirm()}
-              className="h-8 gap-1 px-3 text-xs"
-            >
-              <CheckIcon className="size-3.5" />
-              <span>{request.sourceUri ? "Save & Attach" : "Confirm"}</span>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            {request.sourceUri ? t("sk.send_new_version_hint") : t("sk.confirm_hint")}
-          </TooltipContent>
-        </Tooltip>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Toggle fullscreen"
-              onClick={() => setFullscreen((v) => !v)}
-              className="size-8"
-            >
-              {fullscreen ? (
-                <Minimize2Icon className="size-4" />
-              ) : (
-                <Maximize2Icon className="size-4" />
-              )}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{fullscreen ? "Exit fullscreen" : "Fullscreen"}</TooltipContent>
-        </Tooltip>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Close"
-              onClick={handleRequestClose}
-              className="size-8"
-            >
-              <XIcon className="size-4" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Close</TooltipContent>
-        </Tooltip>
-      </div>
-    ),
-    [
-      isFixedCanvas,
-      aspect,
-      handleChangeAspect,
-      canAutoLayout,
-      autoLayoutRunning,
-      handleAutoLayout,
-      request.allowReplace,
-      request.onSaveVersion,
-      request.sourceUri,
-      confirmMode,
-      canSubmit,
-      submitting,
-      handleSaveVersion,
-      handleConfirm,
-      fullscreen,
-      handleRequestClose,
-      t,
-    ],
-  );
+  }, [request, canSubmit, submitting, buildConfirmPayload, resetChanges, t]);
 
   return (
-    <Dialog
+    <SketchFrame
       open={open}
-      onOpenChange={(next) => {
-        if (!next) handleRequestClose();
+      title={request.title ?? request.defaultName}
+      aspect={isFixedCanvas ? aspect : undefined}
+      onAspectChange={handleChangeAspect}
+      mode={request.allowReplace ? confirmMode : undefined}
+      onModeChange={setConfirmMode}
+      onAutoLayout={canAutoLayout ? handleAutoLayout : undefined}
+      onSaveVersion={request.onSaveVersion ? handleSaveVersion : undefined}
+      onConfirm={handleConfirm}
+      onClose={() => {
+        if (dirty) resetChanges();
+        onClose();
       }}
+      saveAndAttach={Boolean(request.sourceUri)}
+      canSubmit={Boolean(initialData && canSubmit)}
+      busy={submitting || autoLayoutRunning}
+      dirty={dirty}
     >
-      <DialogContent
-        showCloseButton={false}
-        onEscapeKeyDown={(e) => {
-          // 交由 Excalidraw 内部优先处理 Esc（退出文字编辑/取消选区/复位工具），避免误关画板
-          e.preventDefault();
-        }}
-        onInteractOutside={(e) => {
-          e.preventDefault();
-        }}
-        className={cn(
-          "flex flex-col overflow-hidden border-0 bg-background p-0 shadow-[var(--elevation-dialog)]",
-          fullscreen
-            ? "h-[100dvh] w-[100dvw] max-w-none rounded-none"
-            : "h-[92dvh] w-[96dvw] max-w-[1600px] rounded-2xl",
-        )}
-      >
-        <DialogTitle className="sr-only">{request.title ?? t("sk.title")}</DialogTitle>
-
-        <TooltipProvider delayDuration={250}>
-          <div className="relative h-full w-full flex-1 overflow-hidden">
-            {initialData ? (
-              <Excalidraw
-                excalidrawAPI={handleApiReady}
-                initialData={initialData}
-                onChange={handleChange}
-                theme={effectiveTheme}
-                langCode={locale === "zh" ? "zh-CN" : "en"}
-                UIOptions={EXCALIDRAW_UI_OPTIONS}
-                handleKeyboardGlobally={false}
-                autoFocus
-                name={request.title ?? request.defaultName ?? "moc-sketch"}
-                renderTopRightUI={renderTopRightUI}
+      {initialData ? (
+        <Excalidraw
+          excalidrawAPI={handleApiReady}
+          initialData={initialData}
+          onChange={handleChange}
+          theme={effectiveTheme}
+          langCode={locale === "zh" ? "zh-CN" : "en"}
+          UIOptions={EXCALIDRAW_UI_OPTIONS}
+          handleKeyboardGlobally={false}
+          autoFocus
+          name={request.title ?? request.defaultName ?? "moc-sketch"}
+        >
+          <MainMenu>
+            <MainMenu.DefaultItems.LoadScene />
+            <MainMenu.DefaultItems.SaveAsImage />
+            <MainMenu.DefaultItems.Export />
+            <MainMenu.Item
+              icon={<DownloadIcon className="size-4" />}
+              onSelect={() => void handleDownloadExcalidraw()}
+            >
+              {t("sk.download_excalidraw")}
+            </MainMenu.Item>
+            <MainMenu.Separator />
+            {canAutoLayout && (
+              <MainMenu.Item
+                icon={<LayoutGridIcon className="size-4" />}
+                onSelect={() => void handleAutoLayout()}
               >
-                <MainMenu>
-                  <MainMenu.DefaultItems.LoadScene />
-                  <MainMenu.DefaultItems.SaveAsImage />
-                  <MainMenu.DefaultItems.Export />
-                  <MainMenu.Item
-                    icon={<DownloadIcon className="size-4" />}
-                    onSelect={() => void handleDownloadExcalidraw()}
-                  >
-                    {t("sk.download_excalidraw")}
-                  </MainMenu.Item>
-                  <MainMenu.Separator />
-                  {canAutoLayout && (
-                    <MainMenu.Item
-                      icon={<LayoutGridIcon className="size-4" />}
-                      onSelect={() => void handleAutoLayout()}
-                    >
-                      {t("sk.auto_layout")}
-                    </MainMenu.Item>
-                  )}
-                  <MainMenu.DefaultItems.SearchMenu />
-                  <MainMenu.DefaultItems.CommandPalette />
-                  <MainMenu.DefaultItems.ClearCanvas />
-                  <MainMenu.Separator />
-                  <MainMenu.DefaultItems.ToggleTheme
-                    onSelect={(nextTheme) => {
-                      if (nextTheme === "light" || nextTheme === "dark") {
-                        setThemeOverride(nextTheme);
-                      }
-                    }}
-                  />
-                  <MainMenu.DefaultItems.ChangeCanvasBackground />
-                  <MainMenu.DefaultItems.Help />
-                </MainMenu>
-              </Excalidraw>
-            ) : (
-              <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                {loadError ?? t("sk.loading")}
-              </div>
+                {t("sk.auto_layout")}
+              </MainMenu.Item>
             )}
+            <MainMenu.DefaultItems.SearchMenu />
+            <MainMenu.DefaultItems.ClearCanvas />
+            <MainMenu.Separator />
+            <MainMenu.DefaultItems.ToggleTheme
+              onSelect={(nextTheme) => {
+                if (nextTheme === "light" || nextTheme === "dark") {
+                  setThemeOverride(nextTheme);
+                }
+              }}
+            />
+            <MainMenu.DefaultItems.ChangeCanvasBackground />
+            <MainMenu.DefaultItems.Help />
+          </MainMenu>
+        </Excalidraw>
+      ) : (
+        <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+          {loadError ?? t("sk.loading")}
+        </div>
+      )}
 
-            {/* 顶部未提交草稿恢复提示条 */}
-            <FadePresence show={Boolean(recoverableDraft && initialData && !confirmDiscard)}>
-              <div className="pointer-events-auto absolute top-16 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-xl bg-popover/95 px-3 py-2 text-xs text-foreground shadow-[var(--elevation-popover)] backdrop-blur-md">
-                <span>{t("sk.draft_found")}</span>
-                <Button size="xs" variant="default" onClick={() => void handleRestoreDraft()}>
-                  Restore
-                </Button>
-                <Button size="xs" variant="ghost" onClick={handleDismissDraft}>
-                  Dismiss
-                </Button>
-              </div>
-            </FadePresence>
-
-            {/* 顶部防误关确认条 */}
-            <FadePresence show={confirmDiscard}>
-              <div className="pointer-events-auto absolute top-16 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-xl bg-popover/95 px-3 py-2 text-xs text-foreground shadow-[var(--elevation-popover)] backdrop-blur-md">
-                <span>{t("sk.discard_prompt")}</span>
-                <Button size="xs" variant="secondary" onClick={() => setConfirmDiscard(false)}>
-                  {t("sk.keep_editing")}
-                </Button>
-                <Button size="xs" variant="destructive" onClick={handleRequestClose}>
-                  {t("sk.discard")}
-                </Button>
-              </div>
-            </FadePresence>
-          </div>
-        </TooltipProvider>
-      </DialogContent>
-    </Dialog>
+      {/* 顶部未提交草稿恢复提示条 */}
+      <FadePresence show={Boolean(recoverableDraft && initialData)}>
+        <div className="pointer-events-auto absolute top-16 left-1/2 z-40 flex w-max max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl bg-popover/95 px-3 py-2 text-xs text-foreground shadow-[var(--elevation-popover)] backdrop-blur-md">
+          <span>{t("sk.draft_found")}</span>
+          <Button size="xs" variant="default" onClick={() => void handleRestoreDraft()}>
+            Restore
+          </Button>
+          <Button size="xs" variant="ghost" onClick={handleDismissDraft}>
+            Dismiss
+          </Button>
+        </div>
+      </FadePresence>
+    </SketchFrame>
   );
 }

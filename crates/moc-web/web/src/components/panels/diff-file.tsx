@@ -4,9 +4,12 @@ import { ChevronRightIcon, FileCodeIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { FoldPanel } from "@/components/common/motion";
 import { isSessionArtifactPath } from "@/lib/artifacts";
+import { relativeToCwd } from "@/lib/file-target";
 import type { SessionView, TranscriptFileDiff } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
 import type { DiffLine, ToolFileDiff } from "@/protocol/types";
+
+export { relativeToCwd };
 
 /** 将会话内同一路径的多次编辑按先后顺序合并为单文件 diff（排除会话私有资源 URI）。 */
 export function aggregateSessionDiffs(
@@ -162,23 +165,6 @@ export function DiffBody({
       ))}
     </div>
   );
-}
-
-/** 会话目录下的路径转相对路径（兼容尾斜杠、根目录与 Windows 分隔符）。 */
-export function relativeToCwd(filePath: string, cwd: string | undefined): string {
-  if (!cwd) return filePath;
-  const trimmed = cwd.replace(/[\\/]+$/, "");
-  if (!trimmed) {
-    // 根目录 `/`
-    return filePath.startsWith("/") ? filePath.slice(1) : filePath;
-  }
-  if (
-    filePath.startsWith(trimmed) &&
-    (filePath[trimmed.length] === "/" || filePath[trimmed.length] === "\\")
-  ) {
-    return filePath.slice(trimmed.length + 1);
-  }
-  return filePath;
 }
 
 /** 可折叠的单文件卡片：头部是路径与增删统计。 */

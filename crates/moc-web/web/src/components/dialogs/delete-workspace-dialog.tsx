@@ -36,7 +36,8 @@ export function DeleteWorkspaceDialog() {
     const ids = allSessions(useSessions.getState())
       .filter((session) => workspaceKey(session) === target.cwd)
       .map((session) => session.id);
-    const failed = await deleteSessions(ids);
+    const removed = await deleteSessions(ids);
+    const failed = ids.length - removed.length;
     const { workspaces, removeWorkspace } = usePrefs.getState();
     if (workspaces.includes(target.cwd)) removeWorkspace(target.cwd);
     setBusy(false);

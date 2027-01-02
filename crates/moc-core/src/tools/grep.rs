@@ -35,6 +35,7 @@ struct GrepArgs {
     pattern: Option<String>,
     literals: Option<Vec<String>>,
     path: Option<String>,
+    paths: Option<Vec<String>>,
     glob: Option<Vec<String>>,
     case: Option<bool>,
     gitignore: Option<bool>,
@@ -98,8 +99,13 @@ fn read_match(path: &str, number: u64, byte: usize) -> Value {
     serde_json::json!({"path":path,"offset":number,"limit":1,"byte_offset":byte,"byte_limit":512})
 }
 
-fn next_match(path: &str, offset: u64) -> Value {
-    serde_json::json!({"path":path,"offset":offset,"skip":0})
+fn next_match(path: &str, offset: u64, use_paths: bool) -> Value {
+    if use_paths {
+        // 续读只保留命中文件，避免原目录的相对 glob 在文件父目录下重新匹配。
+        serde_json::json!({"paths":[path],"offset":offset,"skip":0,"glob":[]})
+    } else {
+        serde_json::json!({"path":path,"offset":offset,"skip":0})
+    }
 }
 
 impl SearchOutput {
@@ -169,12 +175,12 @@ impl SearchOutput {
         outcome
     }
 
-    fn continue_file(&mut self, path: &str, offset: u64, reason: &str) {
-        let next = next_match(path, offset);
+    fn continue_file(&mut self, path: &str, offset: u64, use_paths: bool) {
+        let next = next_match(path, offset, use_paths);
         push_notice(
             &mut self.content,
             &format!(
-                "[{reason} in {path}; continue with {next}, keeping the same pattern and options]"
+                "[Match budget reached in {path}; continue with {next}, keeping the same pattern and options]"
             ),
         );
         self.next.push(next);
@@ -186,7 +192,7 @@ impl Tool for GrepTool {
         "grep"
     }
     fn description(&self) -> &'static str {
-        "Preferred workspace content search (ripgrep-backed; use instead of bash rg/grep). Search one regex or multiple literals in a single scan with optional glob include/!exclude filters. Use before reading large files. Truncated lines include exact read arguments (structuredContent.reads); set positions=true for all lines. skip pages files; offset resumes lines in one file. Only complete local lines with [path#TAG] authorize edits."
+        "Search recursively instead of bash rg/grep. Batch the same search with paths or glob. Grep before reading large files. Truncated lines include read arguments (structuredContent.reads). Only complete local lines with [path#TAG] authorize edits."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -199,19 +205,20 @@ impl Tool for GrepTool {
             "grep",
             schema(
                 serde_json::json!({
-                    "pattern":{"type":"string","minLength":1,"description":"Rust regex, or plain text with literal=true. Provide either pattern or literals."},
-                    "literals":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Match any of these plain strings without regex escaping. Use instead of pattern."},
-                    "path":{"type":"string","description":"Scan root or resource URI; default cwd. Specify one local file to search larger files read-only."},
-                    "glob":{"type":"array","items":{"type":"string"},"description":"File globs to include or exclude with leading `!` (e.g. [\"*.rs\", \"!*_test.rs\"])"},
+                    "pattern":{"type":"string","minLength":1,"description":"Rust regex or plain text with literal=true"},
+                    "literals":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Match any plain string; replaces pattern"},
+                    "path":{"type":"string","description":"Directory (default cwd), file or resource URI. Single files allow larger read-only searches."},
+                    "paths":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Local files or directories in one call; replaces path"},
+                    "glob":{"type":"array","items":{"type":"string"},"description":"Include/!exclude per root, e.g. [\"*.rs\",\"!*_test.rs\"]"},
                     "case":{"type":"boolean","description":"Case-sensitive; default true"},
-                    "gitignore":{"type":"boolean","description":"Respect .gitignore, .ignore and git excludes; default true. Set false to search ignored files"},
+                    "gitignore":{"type":"boolean","description":"Respect .gitignore, .ignore and git excludes; default true"},
                     "hidden":{"type":"boolean","description":"Include dotfiles and .git; default false"},
-                    "context_before":{"type":"integer","minimum":0,"description":"Lines of context before each match; default 0"},
-                    "context_after":{"type":"integer","minimum":0,"description":"Lines of context after each match; default 0"},
-                    "skip":{"type":"integer","minimum":0,"description":"Matched files to skip, for paging"},
-                    "offset":{"type":"integer","minimum":1,"description":"First line to match (1-based); requires one file or document URI. Use returned next parameters to resume"},
-                    "limit":{"type":"integer","minimum":1,"description":"Maximum matches to show (files with files_only); capped by the total match budget"},
-                    "positions":{"type":"boolean","description":"Return read arguments for individual UTF-8 matches, including multiple matches per line. Automatic for truncated lines; limit caps positions as well as matching lines."},
+                    "context_before":{"type":"integer","minimum":0,"description":"Lines before each match; default 0"},
+                    "context_after":{"type":"integer","minimum":0,"description":"Lines after each match; default 0"},
+                    "skip":{"type":"integer","minimum":0,"description":"Matched files to skip"},
+                    "offset":{"type":"integer","minimum":1,"description":"Resume at line (1-based) in one file or document URI"},
+                    "limit":{"type":"integer","minimum":1,"description":"Max matching lines (files with files_only), subject to budget"},
+                    "positions":{"type":"boolean","description":"Read arguments per UTF-8 match, even on the same line. Automatic for truncated lines; capped by limit."},
                     "literal":{"type":"boolean","description":"Treat pattern as a literal string"},
                     "text":{"type":"boolean","description":"Read-only search through NUL bytes in one local file. Default false."},
                     "word":{"type":"boolean","description":"Match whole words only"},
@@ -240,7 +247,8 @@ impl Tool for GrepTool {
             }
             let nested_regex = ctx.nested && args.is_regex();
             let skip = args.skip.unwrap_or(0);
-            if let Some(path) = args.path.as_deref()
+            if args.paths.is_none()
+                && let Some(path) = args.path.as_deref()
                 && let Some(resource) = ResourceRouter::resolve_read(ctx, path)
                     .await
                     .map_err(|error| ToolError::new(error.code, error.message))?
@@ -793,11 +801,12 @@ fn collect_resource_matches(
     }
     output.content = render_group(uri, &rows);
     if truncated && let Some(offset) = next_line {
-        output.continue_file(uri, offset, "Match budget reached");
+        output.continue_file(uri, offset, false);
     }
     if !rows.is_empty() {
         output.groups.push(Group {
             path: uri.to_owned(),
+            use_paths: false,
             rows,
             grant: None,
             more: truncated,
@@ -886,7 +895,7 @@ fn preview_line(text: &str, max_chars: usize, span: Option<(usize, usize)>) -> S
 
 struct Search {
     args: GrepArgs,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     cwd: PathBuf,
     matcher: grep_regex::RegexMatcher,
     overrides: ignore::overrides::Override,
@@ -899,20 +908,11 @@ struct Search {
 }
 
 /// 按 ripgrep 覆写语义编译 `glob`（支持前导 `!` 排除；经 `filter_entry` 应用而不覆盖 `.gitignore`）。
-fn build_overrides(
-    root: &Path,
-    single_file: bool,
-    globs: Option<&[String]>,
-) -> Result<ignore::overrides::Override, ToolError> {
+fn build_overrides(globs: Option<&[String]>) -> Result<ignore::overrides::Override, ToolError> {
     let Some(patterns) = globs.filter(|patterns| !patterns.is_empty()) else {
         return Ok(ignore::overrides::Override::empty());
     };
-    let base = if single_file {
-        root.parent().unwrap_or(root)
-    } else {
-        root
-    };
-    let mut builder = ignore::overrides::OverrideBuilder::new(base);
+    let mut builder = ignore::overrides::OverrideBuilder::new("");
     for pattern in patterns {
         let trimmed = pattern.trim();
         if trimmed.is_empty() || trimmed == "!" {
@@ -941,8 +941,33 @@ impl Search {
         // cwd 与 walker 产出需同形（canonical）才能相对化展示路径；
         // macOS 上 cwd 常是 /var/...，walker 给的是 /private/var/...。
         let cwd = crate::tools::normalized(&cwd);
-        let root = crate::tools::resolve_scan_root(&cwd, args.path.as_deref())?;
-        let single_file = root.is_file();
+        let mut roots = match &args.paths {
+            None => vec![crate::tools::resolve_scan_root(&cwd, args.path.as_deref())?],
+            Some(paths) => {
+                if args.path.is_some() || paths.is_empty() {
+                    return Err(ToolError::new(
+                        "E_ARGUMENT",
+                        "Use nonempty paths instead of path",
+                    ));
+                }
+                if paths
+                    .iter()
+                    .any(|p| p.is_empty() || crate::resources::is_resource_uri(p))
+                {
+                    return Err(ToolError::new(
+                        "E_ARGUMENT",
+                        "paths requires local files or directories; use path for a resource URI",
+                    ));
+                }
+                paths
+                    .iter()
+                    .map(|p| crate::tools::resolve_scan_root(&cwd, Some(p)))
+                    .collect::<Result<_, _>>()?
+            }
+        };
+        roots.sort_unstable();
+        roots.dedup();
+        let single_file = roots.len() == 1 && roots[0].is_file();
         if args.text && !single_file {
             return Err(text_requires_file());
         }
@@ -952,12 +977,12 @@ impl Search {
                 "grep offset requires one file; narrow path first",
             ));
         }
-        let overrides = build_overrides(&root, single_file, args.glob.as_deref())?;
+        let overrides = build_overrides(args.glob.as_deref())?;
         let deadline = Instant::now() + Duration::from_millis(config.timeout_ms);
         let match_budget = match_budget(&args, &config);
         Ok(Arc::new(Self {
             args,
-            root,
+            roots,
             cwd,
             matcher,
             overrides,
@@ -986,7 +1011,10 @@ impl Search {
         immediate: Option<&AnchorStore>,
         max_edit_bytes: u64,
     ) -> Result<SearchOutput, ToolError> {
-        let mut walker = ignore::WalkBuilder::new(&self.root);
+        let mut walker = ignore::WalkBuilder::new(&self.roots[0]);
+        for root in &self.roots[1..] {
+            walker.add(root);
+        }
         let gitignore = self.args.gitignore.unwrap_or(true);
         walker
             .hidden(!self.args.hidden.unwrap_or(false))
@@ -1000,11 +1028,17 @@ impl Search {
         if !self.overrides.is_empty() {
             let overrides = self.overrides.clone();
             walker.filter_entry(move |entry| {
+                // depth 相对各自的搜索根，显式文件则相对其父目录。
+                let path = entry.path();
+                let base = path.ancestors().nth(entry.depth().max(1)).unwrap_or(path);
+                let relative = path.strip_prefix(base).unwrap_or(path);
                 let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-                !overrides.matched(entry.path(), is_dir).is_ignore()
+                !overrides.matched(relative, is_dir).is_ignore()
             });
         }
+        // 多根可能重叠，按唯一路径计入候选预算；单根保留无索引的追加路径。
         let candidates = Mutex::new(Vec::new());
+        let batch = (self.roots.len() > 1).then(|| Mutex::new(std::collections::BTreeSet::new()));
         let incomplete = AtomicBool::new(false);
         walker.build_parallel().run(|| {
             Box::new(|entry| {
@@ -1023,24 +1057,45 @@ impl Search {
                     return ignore::WalkState::Continue;
                 }
                 let path = entry.path();
-                if self.single_file
+                // walker 不对显式传入的文件应用 filter_entry。
+                if entry.depth() == 0
                     && !self.overrides.is_empty()
-                    && self.overrides.matched(path, false).is_ignore()
+                    && self
+                        .overrides
+                        .matched(path.file_name().unwrap(), false)
+                        .is_ignore()
                 {
                     return ignore::WalkState::Continue;
                 }
-                let mut paths = candidates.lock();
-                if paths.len() >= self.config.max_candidate_files {
-                    incomplete.store(true, Ordering::Relaxed);
-                    return ignore::WalkState::Quit;
+                let cap = self.config.max_candidate_files;
+                if let Some(batch) = &batch {
+                    let mut paths = batch.lock();
+                    if paths.len() < cap {
+                        paths.insert(entry.into_path());
+                        return ignore::WalkState::Continue;
+                    }
+                    if paths.contains(path) {
+                        return ignore::WalkState::Continue;
+                    }
+                } else {
+                    let mut paths = candidates.lock();
+                    if paths.len() < cap {
+                        paths.push(entry.into_path());
+                        return ignore::WalkState::Continue;
+                    }
                 }
-                paths.push(entry.into_path());
-                ignore::WalkState::Continue
+                incomplete.store(true, Ordering::Relaxed);
+                ignore::WalkState::Quit
             })
         });
-        let mut paths = candidates.into_inner();
-        paths.sort_unstable();
-        paths.dedup();
+        let paths = if let Some(batch) = batch {
+            batch.into_inner().into_iter().collect()
+        } else {
+            let mut paths = candidates.into_inner();
+            paths.sort_unstable();
+            paths.dedup();
+            paths
+        };
         let mut output = String::new();
         let mut page = SearchOutput::default();
         let mut matched_files = 0usize;
@@ -1212,11 +1267,12 @@ impl Search {
                 shown_files += 1;
                 shown_matches += count;
                 if result.truncated || result.matches > count {
-                    page.continue_file(&relative, last_match + 1, "Match budget reached");
+                    page.continue_file(&relative, last_match + 1, self.args.paths.is_some());
                 }
                 if immediate.is_none() {
                     page.groups.push(Group {
                         path: relative,
+                        use_paths: self.args.paths.is_some(),
                         rows,
                         grant,
                         more: result.truncated || result.matches > count,

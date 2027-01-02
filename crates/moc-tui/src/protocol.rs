@@ -29,7 +29,15 @@ pub enum UiUpdate {
 
 /// UI 事件队列承载的消息。
 pub enum AppEvent {
-    Personal(tokio::sync::mpsc::Sender<serde_json::Value>,serde_json::Value),
+    ShellChecked {
+        generation: u64,
+        refresh: bool,
+        report: Option<moc_protocol::ShellReport>,
+    },
+    Personal(
+        tokio::sync::mpsc::Sender<serde_json::Value>,
+        serde_json::Value,
+    ),
     /// 长消息后台布局完成，唤醒下一帧读取其结果。
     LayoutReady,
     Queue(Box<crate::queue::Reply>),
@@ -380,13 +388,14 @@ pub(crate) async fn new_session(
                 },
             )
             .await?;
+        let initial = opts.opening_mode();
         params.policy_version = Some(opts.version);
         params
             .permission
             .get_or_insert(if yolo && opts.default_mode == Full {
                 Yolo
             } else {
-                opts.default_mode
+                initial
             });
     }
     client.call::<moc_protocol::SessionNew>(params).await

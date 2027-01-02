@@ -11,6 +11,7 @@ pub(crate) struct Route {
     pub origin: String,
     pub secure: bool,
     pub stop: CancellationToken,
+    pub(super) lan: bool,
 }
 
 fn private(ip: Ipv4Addr) -> bool {
@@ -22,14 +23,15 @@ impl Direct {
         if !self.config.enabled || self.stop.is_cancelled() {
             return None;
         }
-        if !peer.is_loopback() {
+        let lan = !peer.is_loopback();
+        if lan {
             let IpAddr::V4(ip) = peer else { return None };
             let trusted = if secure {
                 self.config.proxy == Some(ip)
             } else {
                 private(ip)
             };
-            if !self.listening_lan || !trusted {
+            if !self.config.lan || !self.listening_lan || !trusted {
                 return None;
             }
         }
@@ -52,7 +54,8 @@ impl Direct {
         Some(Route {
             origin,
             secure,
-            stop: self.stop.clone(),
+            lan,
+            stop: if lan { &self.lan_stop } else { &self.stop }.clone(),
         })
     }
 }

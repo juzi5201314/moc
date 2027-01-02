@@ -131,6 +131,24 @@ describe("会话状态单浮层（原地钻取）", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("决策模型缺价时，摘要和 Usage 详情仍显示已定价模型的小计", async () => {
+    const decision = { ...summary, model: "/decision/p/m", input_tokens: 37_000, output_tokens: 0 };
+    const chat = { ...summary, input_tokens: 19_390_000, pricing: { input: 2, output: 0 } };
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      models: [decision, chat],
+      total: { ...summary, model: "total", calls: 2, input_tokens: 19_427_000 },
+    } satisfies SessionUsageResult);
+    mount("mixed-pricing");
+    openSession();
+    const main = await screen.findByRole("button", { name: "查看本会话用量" });
+    await within(main).findByText("$38.78*");
+    fireEvent.click(main);
+    const detail = within(await screen.findByRole("dialog", { name: "查看本会话用量" }));
+    expect(await detail.findByText("费用不含未定价模型")).toBeTruthy();
+    expect(detail.getByText("Est. cost").nextElementSibling?.textContent).toBe("$38.78*");
+    expect(detail.getByText("$38.78")).toBeTruthy();
+  });
+
   it("原地切换 MCP / Skills、支持按来源搜索并点击打开文件", async () => {
     mount();
     openSession();
@@ -151,7 +169,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     // 返回总览后切到 MCP
     fireEvent.click(within(panel).getByRole("button", { name: "Back" }));
     fireEvent.click(await screen.findByRole("button", { name: /MCP/ }));
-    await screen.findByText("当前工作区未配置任何 MCP 服务。");
+    await screen.findByText("未配置 MCP 服务");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     // 回到 Skills 并点击整行打开 SKILL.md，同时关闭浮层
@@ -214,7 +232,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     ).toBe(false);
 
     act(() => useUi.getState().set({ statusPopover: { sessionId: "draft-session", kind: "mcp" } }));
-    await screen.findByText("当前工作区未配置任何 MCP 服务。");
+    await screen.findByText("未配置 MCP 服务");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     act(() =>

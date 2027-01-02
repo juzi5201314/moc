@@ -66,7 +66,9 @@ impl DecisionConfig {
 
     pub fn endpoint_url(&self) -> String {
         let path = match self.dialect {
-            DecisionDialect::SystemOne | DecisionDialect::Vllm => "systemone",
+            DecisionDialect::SystemOne | DecisionDialect::Sensenova | DecisionDialect::Vllm => {
+                "systemone"
+            }
             _ => "decisions",
         };
         format!("{}/{path}", Self::root_url(self.dialect, &self.base_url))
@@ -96,6 +98,13 @@ pub fn sample_image() -> Result<crate::ImageSource, LlmError> {
         data: BASE64_STANDARD.encode(png.into_inner()),
     })
 }
+
+/// 成功 HTTP 响应可能计费，即使其中的答案不合规。
+pub struct DecisionAttempt {
+    pub answers: Result<BTreeMap<String, DecisionAnswer>, LlmError>,
+    pub usage: Option<DecisionUsage>,
+}
+
 impl Client {
     /// 发送一批共享输入的问题。每次调用只请求一次；重试与并发配额由调用方协调。
     pub async fn decide(
@@ -103,6 +112,19 @@ impl Client {
         cfg: &DecisionConfig,
         request: &DecisionRequest,
     ) -> Result<DecisionResponse, LlmError> {
+        let attempt = self.decision_attempt(cfg, request).await?;
+        Ok(DecisionResponse {
+            answers: attempt.answers?,
+            usage: attempt.usage,
+        })
+    }
+
+    /// 仅执行一次传输，答案校验与请求用量分开交给调用方。
+    pub async fn decision_attempt(
+        &self,
+        cfg: &DecisionConfig,
+        request: &DecisionRequest,
+    ) -> Result<DecisionAttempt, LlmError> {
         let body = encode::body(cfg, request)?;
         let url = reqwest::Url::parse(&cfg.endpoint_url())
             .map_err(|_| LlmError::Encode(t!("llm.decision.url").into_owned()))?;
@@ -171,6 +193,17 @@ impl Client {
             return Err(LlmError::Api(Box::new(error)));
         }
         let bytes = read_body_with_limit(response, 8 * 1024 * 1024).await?;
-        decode::response(cfg.dialect, &request.questions, &bytes)
+        Ok(
+            match decode::response(cfg.dialect, &request.questions, &bytes) {
+                Ok(response) => DecisionAttempt {
+                    answers: Ok(response.answers),
+                    usage: response.usage,
+                },
+                Err(error) => DecisionAttempt {
+                    answers: Err(error),
+                    usage: decode::usage_only(&bytes),
+                },
+            },
+        )
     }
 }

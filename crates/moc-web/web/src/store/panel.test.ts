@@ -51,6 +51,23 @@ describe("panel store 核心不变量", () => {
     expect(panel.groups.primary.tabs.map((tab) => tab.key)).toEqual(["jobs"]);
     expect(panel.groups.primary.active).toBe("jobs");
   });
+  it("恢复旧 Windows 文件标签时修正混用的分隔符并保留选中项", async () => {
+    const cwd = String.raw`\\?\C:\Users\Yueer\MocProject`;
+    const path = `${cwd}/omp_to_moc.py`;
+    const primary = {
+      active: `file:fs:${path}`,
+      tabs: [{ ref: { kind: "file", target: { kind: "fs", path } } }, { ref: { kind: "jobs" } }],
+    };
+    localStorage.setItem("moc-web-panel-v1", JSON.stringify({ s1: { groups: { primary } } }));
+    vi.resetModules();
+    const { usePanel: reloaded } = await import("./panel");
+    const group = selectSessionPanel(reloaded.getState(), "s1").groups.primary;
+    expect(group.active).toBe(`file:fs:${cwd}\\omp_to_moc.py`);
+    expect(group.tabs[0].ref).toEqual({
+      kind: "file",
+      target: { kind: "fs", path: `${cwd}\\omp_to_moc.py` },
+    });
+  });
   it("同组预览槽位唯一，新预览原地替换旧预览并返回被替换项，转正后不再被替换", () => {
     const s = "s1";
     const f1 = { kind: "file" as const, target: { kind: "fs" as const, path: "/w/a.ts" } };

@@ -68,6 +68,34 @@ pub(super) fn handle_modal_key(
 
     app.ctrl_c_pending = None;
     let proceed = match app.modal.as_ref() {
+        Some(Modal::ShellWarning) => {
+            match code {
+                KeyCode::Esc => app.set_modal(None),
+                KeyCode::Char('s') => {
+                    app.set_modal(None);
+                    crate::settings::open(app, connection);
+                    if let Some(panel) = app.settings.as_mut() {
+                        panel.tab = crate::settings::TABS
+                            .iter()
+                            .position(|tab| *tab == "tools")
+                            .unwrap();
+                    }
+                }
+                KeyCode::Char('v')
+                    if app.shell_report.as_ref().is_some_and(|r| {
+                        r.status == moc_protocol::ShellCheckStatus::IncompatibleMsys
+                    }) =>
+                {
+                    app.set_modal(None);
+                    app.push_note(
+                        crate::doctor::shell_download(),
+                        crate::transcript::NoteTone::Info,
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
         Some(Modal::Permission { .. }) => permission::handle(app, modifiers, code, &mut actions),
         Some(Modal::Swarm) => return super::swarm::key(app, connection, modifiers, code),
         Some(Modal::Ask { .. }) => ask::handle(app, modifiers, code, &mut actions),

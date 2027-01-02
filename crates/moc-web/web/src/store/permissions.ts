@@ -75,7 +75,7 @@ export function draftPermission(
   options?: Options,
 ): SessionPermission {
   // 策略返回前按内置默认值展示；首次发送仍须取得当前目录的策略和版本。
-  return value?.permission ?? (options ? options.default_mode : "workspace");
+  return value?.permission ?? options?.initial_mode ?? options?.default_mode ?? "workspace";
 }
 
 export function requireAvailable(options: Options, mode: SessionPermission) {

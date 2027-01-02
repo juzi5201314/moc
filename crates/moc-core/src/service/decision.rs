@@ -1,4 +1,4 @@
-//! 主动发起的独立决策：不创建会话、不使用提示历史，也不修改当前模型。
+//! 主动决策遵循交互重试策略；压缩辅助仅尝试一次，不影响供应商健康状态。
 
 use std::{
     collections::BTreeMap,
@@ -30,6 +30,55 @@ impl Core {
 }
 
 impl CoreInner {
+    pub(crate) async fn score_evidence(
+        &self,
+        session: &str,
+        model: &crate::ResolvedDecisionModel,
+        request: &DecisionRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<DecisionResponse>, CoreError> {
+        let gate = self.provider_gate(&model.config.provider_id);
+        let Some(permit) = gate.try_decision(model) else {
+            return Ok(None);
+        };
+        let started = Instant::now();
+        let attempt = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+            _ = self.shutdown.cancelled() => return Err(CoreError::Cancelled),
+            attempt = tokio::time::timeout(Duration::from_millis(1500), self.client.decision_attempt(&model.config, request)) => attempt,
+        };
+        drop(permit);
+        let Ok(Ok(attempt)) = attempt else {
+            return Ok(None);
+        };
+        if let Some(usage) = &attempt.usage {
+            let outcome = if attempt.answers.is_ok() {
+                super::CallOutcome::Finished(moc_llm::FinishReason::Stop)
+            } else {
+                super::CallOutcome::Failed
+            };
+            super::record_model_usage(
+                self,
+                session,
+                &moc_shared::model::decision_usage_key(&model.id),
+                moc_llm::Usage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens.unwrap_or_default(),
+                    ..Default::default()
+                },
+                started.elapsed().as_millis() as u64,
+                None,
+                outcome,
+            )
+            .await?;
+        }
+        Ok(attempt.answers.ok().map(|answers| DecisionResponse {
+            answers,
+            usage: attempt.usage,
+        }))
+    }
+
     async fn request_decision(
         &self,
         cwd: &Path,
@@ -191,6 +240,56 @@ mod tests {
         )
         .unwrap();
         (root, boot, core)
+    }
+
+    #[tokio::test]
+    async fn optional_decision_skips_busy_gate_and_drops_disconnected_requests() {
+        let server = MockServer::builder().start().await;
+        let (_root, _, core) = fixture(&server);
+        let mut model = core
+            .inner
+            .config()
+            .resolve_decision_model("j/demo/decision.1:free")
+            .unwrap();
+        let gate = core.inner.provider_gate("j");
+        let cancel = CancellationToken::new();
+        let request = DecisionRequest {
+            input: serde_json::json!("Sample"),
+            images: vec![],
+            questions: BTreeMap::from([(
+                "q".into(),
+                DecisionQuestion::Predicate {
+                    instructions: "Is this a sample?".into(),
+                },
+            )]),
+        };
+        let holder = gate.acquire_decision(&model, &cancel).await.unwrap();
+        assert!(
+            core.inner
+                .score_evidence("unused", &model, &request, &cancel)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        drop(holder);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        model.config.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let disconnect = async {
+            drop(listener.accept().await.unwrap());
+        };
+        let (answer, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                core.inner
+                    .score_evidence("unused", &model, &request, &cancel),
+                disconnect
+            )
+        })
+        .await
+        .unwrap();
+        assert!(answer.unwrap().is_none());
+        assert!(gate.try_decision(&model).is_some());
+        core.shutdown().await;
     }
 
     #[tokio::test]

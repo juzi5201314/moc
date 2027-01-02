@@ -129,6 +129,36 @@ fn request_minimal_has_no_optional_fields() {
 }
 
 #[test]
+fn non_streaming_summary_preserves_websocket_prompt_prefix() {
+    let mut cfg = config();
+    cfg.websocket = true;
+    let mut req = ChatRequest {
+        messages: vec![Message::system("系统"), Message::user_text("任务")],
+        tools: vec![ToolDef::new("read", json!({"type":"object"}))],
+        max_output_tokens: Some(4096),
+        ..Default::default()
+    };
+    req.options.cache = Some(CacheConfig {
+        key: Some("session-1".into()),
+        ..Default::default()
+    });
+    let main = encode_body(&cfg, &req, true);
+    req.messages.push(Message::custom("Summarize."));
+    let summary = encode_body(&cfg, &req, false);
+
+    assert_eq!(main["instructions"], "系统");
+    for key in ["instructions", "tools", "prompt_cache_key"] {
+        assert_eq!(summary[key], main[key], "{key}");
+    }
+    let (prompt, history) = summary["input"].as_array().unwrap().split_last().unwrap();
+    assert_eq!(history, main["input"].as_array().unwrap().as_slice());
+    assert_eq!(prompt["role"], "developer");
+    assert!(summary.get("stream").is_none());
+    assert_eq!(summary["max_output_tokens"], 4096);
+    assert!(main.get("max_output_tokens").is_none());
+}
+
+#[test]
 fn request_input_items_order() {
     let req = ChatRequest {
         messages: vec![

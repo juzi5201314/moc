@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use super::guard::VerdictKind;
 use super::input::Stage;
-use super::soft::SOFT_MAX_ATTEMPTS;
 use crate::session::store::SessionPaths;
 
 pub(super) const SCHEMA_VERSION: u8 = 1;
@@ -132,7 +131,8 @@ impl Adoption {
                 .is_some_and(|n| (1..=record.attempts).contains(&n)),
         };
         if !valid_selection
-            || !(1..=SOFT_MAX_ATTEMPTS).contains(&record.attempts)
+            // 同一版本的历史记录允许一次生成和两次修复。
+            || !(1..=3).contains(&record.attempts)
             || record.candidates.len() != record.attempts as usize
         {
             return Err(io::Error::new(

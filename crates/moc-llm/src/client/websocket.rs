@@ -108,6 +108,11 @@ impl Client {
                         .into_owned(),
                     )
                 })?;
+        // 正式请求已在等待。没有历史时只预连，不为首轮引入空预热的续接 ID。
+        if warmup && prefix.is_empty() {
+            lease.release(connection);
+            return Ok(None);
+        }
         let bytes = text.len();
         let max = prepared.diagnostics.max_request_bytes;
         if bytes > max {

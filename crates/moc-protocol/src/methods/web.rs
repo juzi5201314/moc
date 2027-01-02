@@ -130,6 +130,8 @@ pub struct WebState {
     pub visual_boost: bool,
     /// 输入框状态条上下文占用指示器的样式。
     pub context_indicator: WebContextIndicator,
+    /// 会话栏按会话活动自动排列工作区，不覆盖手动顺序。
+    pub auto_sort_workspaces: bool,
     /// 侧栏「工作区」里用户手动添加的目录，按添加先后排列。
     pub workspaces: Vec<String>,
 }
@@ -168,6 +170,7 @@ impl Default for WebState {
             sketch_style: WebSketchStyle::HandDrawn,
             visual_boost: true,
             context_indicator: WebContextIndicator::Zones,
+            auto_sort_workspaces: false,
             workspaces: Vec::new(),
         }
     }
@@ -492,6 +495,7 @@ mod tests {
                 sketch_style: WebSketchStyle::Clean,
                 visual_boost: true,
                 context_indicator: WebContextIndicator::Pie,
+                auto_sort_workspaces: true,
                 workspaces: vec!["/repo".into()],
             },
         };
@@ -520,6 +524,7 @@ mod tests {
                     "sketch_style": "clean",
                     "visual_boost": true,
                     "context_indicator": "pie",
+                    "auto_sort_workspaces": true,
                     "workspaces": ["/repo"],
                 },
             })
@@ -534,6 +539,7 @@ mod tests {
             serde_json::from_value(json!({"theme": "light"})).expect("可反序列化");
         assert_eq!(sparse.history_scope, WebHistoryScope::Workspace);
         assert_eq!(sparse.work_collapse, WebWorkCollapse::Previous);
+        assert!(!sparse.auto_sort_workspaces);
         assert_eq!(
             sparse,
             WebState {

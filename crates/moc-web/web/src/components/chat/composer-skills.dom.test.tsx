@@ -1,12 +1,15 @@
 import { EditorView } from "@codemirror/view";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEmptyDocument, type SketchResult } from "@/components/sketch/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { clearRefInspectCache } from "@/lib/ref-inspect";
 import { rpc } from "@/protocol/client";
 import { useComposer } from "@/store/composer";
 import { type DraftSession, useSessions } from "@/store/sessions";
+import { useSketchModal } from "@/store/sketch";
+import * as sketchArtifacts from "@/store/sketch-artifacts";
 import { ComposerBar } from "./composer-bar";
 
 const DRAFT: DraftSession = {
@@ -199,6 +202,53 @@ it.each([
   expect(useComposer.getState().drafts["draft-session"]?.text).toBe(text);
   await waitFor(() => expect(view.container.querySelector(".cm-content")?.textContent).toBe(label));
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
+});
+
+it("已有会话新画和再次编辑只回填图片，主动保存版本才写入工件", async () => {
+  const sessionId = "ses_draw";
+  const save = vi.spyOn(sketchArtifacts, "saveNextSketchVersion").mockResolvedValue({
+    uri: "artifact://sketches/sketch-v1.json",
+    size: 100,
+  });
+  const view = mountComposer("", sessionId);
+  const document = createEmptyDocument();
+  document.elements.push({ id: "r", type: "rectangle", width: 40, height: 20 });
+  const result: SketchResult = {
+    mode: "append",
+    document,
+    file: new File(["new"], "drawing.png", { type: "image/png" }),
+    dataUrl: "data:image/png;base64,bmV3",
+    base64: "bmV3",
+    mediaType: "image/png",
+  };
+  try {
+    fireEvent.keyDown(view.getByRole("button", { name: "Add context" }), { key: "Enter" });
+    fireEvent.click(view.getByRole("menuitem", { name: "Draw sketch" }));
+    await waitFor(() => expect(useSketchModal.getState().request?.sessionId).toBe(sessionId));
+    await act(async () => {
+      await useSketchModal.getState().request?.onConfirm(result);
+      useSketchModal.getState().close();
+    });
+    const draft = useComposer.getState().drafts[sessionId];
+    expect(draft.text.trim()).toBe("#1");
+    expect(draft.images).toMatchObject([
+      { sketch: document, source: { Base64: { data: "bmV3" } } },
+    ]);
+    expect(draft.images[0].sketchUri).toBeUndefined();
+
+    fireEvent.click(view.getByRole("button", { name: "Edit sketch" }));
+    const edit = useSketchModal.getState().request;
+    expect(edit?.initialDocument).toBe(document);
+    await act(async () => edit?.onConfirm({ ...result, mode: "replace" }));
+    expect(save).not.toHaveBeenCalled();
+    expect(useComposer.getState().drafts[sessionId].images[0].id).toBe(draft.images[0].id);
+
+    await edit?.onSaveVersion?.(result);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(useComposer.getState().drafts[sessionId].text.trim()).toBe("#1");
+  } finally {
+    useSketchModal.getState().close();
+  }
 });
 
 it("已有会话菜单隐藏 Session history，通过 Artifacts 子菜单直接插入可读胶囊，切回草稿后不保留会话组", async () => {

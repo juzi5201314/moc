@@ -3,7 +3,7 @@ use moc_llm::{ContentPart, Message, Role};
 use moc_shared::attach::{image_number, is_attachment, remap_image_refs, wrap_image_label};
 
 /// 返回各张图片在正文中的位置。正常输入和已编号的冷历史只读，不触发写时复制。
-/// 排队、补充消息与旧版日志可能带有不同的草稿编号，标签和对应的正文引用须同时调整。
+/// 排队、追加或回放消息时，草稿编号可能与会话编号不同，须同时更新标签和正文引用。
 pub(crate) fn number(message: &mut Message, base: usize) -> Vec<usize> {
     if message.role != Role::User || !message.content.has_images() {
         return Vec::new();

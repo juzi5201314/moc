@@ -109,7 +109,7 @@ fn main() -> anyhow::Result<()> {
     let frontend = frontend.unwrap_or(moc_cli::Frontend::Default);
     // worker 只需要同步 stdio，CLI 路径才创建 Tokio 运行时。
     let args = moc_cli::CliArgs::parse_from(argv);
-    let _image = (!moc_cli::is_shared(&args, frontend))
+    let image = (!moc_cli::is_shared(&args, frontend))
         .then(moc_cli::shared::image::pin)
         .transpose()?;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -117,6 +117,8 @@ fn main() -> anyhow::Result<()> {
         let _ = moc_core::sandbox::register_launcher();
     }
     let result = build_runtime()?.block_on(moc_cli::run(args, frontend));
+    // Core 和运行时已退出。Windows 重启后父进程会常驻等待，不能继续持有映像锁。
+    drop(image);
     // `--print` 的失败类别（权限拒绝 / 超出轮次）编码在 CliExit.code 里，
     // 按它退出；普通错误走 anyhow 默认的退出码 1。
     match result {

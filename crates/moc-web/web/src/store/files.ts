@@ -5,7 +5,14 @@
 
 import { toast } from "sonner";
 import { create } from "zustand";
-import type { FileTarget } from "@/lib/file-target";
+import {
+  type FileTarget,
+  fileName,
+  isSameOrWithinPath,
+  joinChildPath,
+  normalizeFsPath,
+  parentPath,
+} from "@/lib/file-target";
 import { t } from "@/lib/i18n";
 import { uploadFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -586,9 +593,10 @@ function rootForTarget(sessionId: string, target: FileTarget): FileRoot {
  */
 export function openFile(
   sessionId: string,
-  target: FileTarget,
+  input: FileTarget,
   options: { line?: number; heading?: string; pin?: boolean } = {},
 ): void {
+  const target = input.kind === "fs" ? { ...input, path: normalizeFsPath(input.path) } : input;
   const root = rootForTarget(sessionId, target);
 
   const key = targetKey(target);
@@ -728,10 +736,7 @@ export function expandTo(sessionId: string, root: FileRoot, key: string): void {
   }
 }
 
-export function parentPath(path: string): string {
-  const index = path.replace(/[\\/]+$/, "").lastIndexOf("/");
-  return index > 0 ? path.slice(0, index) : index === 0 ? "/" : "";
-}
+export { parentPath };
 
 export function activateTab(sessionId: string, key: string): void {
   patch(sessionId, (files) => ({ ...files, active: key, stackedView: "editor" }));
@@ -756,8 +761,7 @@ export function closeTab(sessionId: string, key: string, force = false): void {
 }
 
 function titleOf(target: FileTarget): string {
-  const raw = target.kind === "fs" ? target.path : target.uri;
-  return raw.split("/").filter(Boolean).at(-1) ?? raw;
+  return fileName(target.kind === "fs" ? target.path : target.uri);
 }
 
 /** 编辑草稿；首次改动把预览标签转正。 */
@@ -914,14 +918,12 @@ function remapKeys<T>(
 
 /** 重命名或移动后同步所有会话的文件标签，保留未保存的草稿。 */
 export async function renameFile(from: string, to: string): Promise<void> {
-  const isWithin = (path: string, parent: string) =>
-    path === parent || path.startsWith(`${parent}/`);
   for (const files of Object.values(useFiles.getState().bySession)) {
     const conflict = files.tabs.find(
       (tab) =>
         tab.target.kind === "fs" &&
-        !isWithin(tab.target.path, from) &&
-        isWithin(tab.target.path, to) &&
+        !isSameOrWithinPath(tab.target.path, from) &&
+        isSameOrWithinPath(tab.target.path, to) &&
         hasFileEdits(tab),
     );
     if (conflict?.target.kind === "fs") {
@@ -930,7 +932,7 @@ export async function renameFile(from: string, to: string): Promise<void> {
   }
   const result = await rpc.call<FsRenameResult>("fs/rename", { from, to });
   const remapPath = (path: string) =>
-    isWithin(path, from) ? result.path + path.slice(from.length) : path;
+    isSameOrWithinPath(path, from) ? result.path + path.slice(from.length) : path;
   const remapKey = (key: string) => (key.startsWith("fs:") ? `fs:${remapPath(key.slice(3))}` : key);
   const reloading: Array<[string, FileTarget]> = [];
   const reloadDirs: Array<[string, string]> = [];
@@ -949,7 +951,7 @@ export async function renameFile(from: string, to: string): Promise<void> {
         }
         // 在飞的列举按旧路径落地会留下孤儿节点，失效后让 loading 随新 key 重拉。
         for (const key of Object.keys(files.loading)) {
-          if (files.loading[key] && isWithin(key, from)) {
+          if (files.loading[key] && isSameOrWithinPath(key, from)) {
             dirSeq.delete(`${id}\n${key}`);
             reloadDirs.push([id, remapPath(key)]);
           }
@@ -1015,7 +1017,7 @@ export async function commitNaming(sessionId: string, root: FileRoot, name: stri
   if (!trimmed || (naming.kind === "rename" && trimmed === naming.name)) return;
   try {
     if (naming.kind === "rename" && naming.fromKey) {
-      const to = `${parentPath(naming.fromKey)}/${trimmed}`;
+      const to = joinChildPath(parentPath(naming.fromKey), trimmed);
       await renameFile(naming.fromKey, to);
       void loadDir(sessionId, root, parentPath(naming.fromKey));
     } else if (naming.kind === "new-dir") {
@@ -1051,7 +1053,7 @@ export async function confirmDelete(sessionId: string, root: FileRoot): Promise<
   try {
     await rpc.call("fs/delete", { path: deleting.key });
     if (root.kind === "workspace") void loadDir(sessionId, root, parentPath(deleting.key));
-    const under = (path: string) => path === deleting.key || path.startsWith(`${deleting.key}/`);
+    const under = (path: string) => isSameOrWithinPath(path, deleting.key);
     // 让在飞的读取失效：迟到的响应不得清掉已删除标记并回填旧内容。
     // 删除的是目录时，子文件标签与在飞列举也一并失效/清缓存，
     // 否则子标签不标已删除、原地新建同名目录还会闪出旧子项。
@@ -1098,7 +1100,7 @@ export async function uploadFiles(
 ): Promise<void> {
   for (const file of files) {
     try {
-      const ok = await uploadFile(`${dir}/${file.name}`, file);
+      const ok = await uploadFile(joinChildPath(dir, file.name), file);
       if (!ok) {
         patch(sessionId, (current) => ({
           ...current,
@@ -1120,7 +1122,7 @@ export async function confirmUpload(sessionId: string, root: FileRoot): Promise<
   if (!pending) return;
   const file = pending.files[pending.index];
   try {
-    await uploadFile(`${pending.dir}/${file.name}`, file, true);
+    await uploadFile(joinChildPath(pending.dir, file.name), file, true);
   } catch (error) {
     toast.error(t("files.upload_failed", { name: file.name, error: errorText(error) }));
   }
@@ -1193,12 +1195,6 @@ export function migrateDraftFiles(sessionId: string): void {
     if (queue) queue.sessionId = sessionId;
     if (tab.loading) void loadFileContent(sessionId, tab.target);
   }
-}
-
-function isSameOrWithinPath(path: string, root: string): boolean {
-  const a = path.replace(/[\\/]+$/, "");
-  const b = root.replace(/[\\/]+$/, "");
-  return a === b || a.startsWith(`${b}/`) || a.startsWith(`${b}\\`);
 }
 
 /** 指定工作树中尚未保存的编辑器文件。原地切分支检查所有会话，新建工作树只检查当前会话。 */

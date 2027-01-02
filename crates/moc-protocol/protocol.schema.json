@@ -2831,6 +2831,62 @@
             "apply"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "按主会话统计本地文件，并列出当前可回收的分组。",
+          "properties": {
+            "action": {
+              "const": "session_storage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "仅处理检查时选中的分组，文件集合或版本有变则跳过该组。",
+          "properties": {
+            "action": {
+              "const": "clean_storage",
+              "type": "string"
+            },
+            "tokens": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "action",
+            "tokens"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "protect_storage",
+              "type": "string"
+            },
+            "protected": {
+              "type": "boolean"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "session_id",
+            "protected"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -6689,6 +6745,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StorageReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -12440,6 +12506,17 @@
         "default_mode": {
           "$ref": "#/$defs/SessionPermission"
         },
+        "initial_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPermission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "打开交互会话时的初始选择，不用于更新已打开会话的权限。"
+        },
         "modes": {
           "items": {
             "$ref": "#/$defs/SandboxModeOption"
@@ -13791,6 +13868,71 @@
         "session_id",
         "version",
         "state"
+      ],
+      "type": "object"
+    },
+    "SessionStorage": {
+      "description": "主会话及其子代理的文件长度（按磁盘上的压缩格式计）。",
+      "properties": {
+        "attachments": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "cleanup": {
+          "items": {
+            "$ref": "#/$defs/StorageGroup"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "history": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "logs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protected": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "cwd",
+        "updated_at_ms",
+        "busy",
+        "protected",
+        "history",
+        "attachments",
+        "outputs",
+        "logs",
+        "cleanup"
       ],
       "type": "object"
     },
@@ -16070,6 +16212,97 @@
       ],
       "type": "object"
     },
+    "ShellCheckParams": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPermission"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notify": {
+          "default": false,
+          "description": "只有准备展示提示的交互前端才领取一次提醒。",
+          "type": "boolean"
+        },
+        "refresh": {
+          "default": false,
+          "description": "用户主动复检时跳过内存与磁盘缓存。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ShellCheckResult": {
+      "properties": {
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShellReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ShellCheckStatus": {
+      "enum": [
+        "ready",
+        "incompatible_msys",
+        "incompatible",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ShellReport": {
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "runtime_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shell": {
+          "type": "string"
+        },
+        "show_prompt": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ShellCheckStatus"
+        }
+      },
+      "required": [
+        "shell",
+        "path",
+        "status",
+        "show_prompt"
+      ],
+      "type": "object"
+    },
     "ShellTestResult": {
       "description": "Shell 可用性检测结果。",
       "properties": {
@@ -16434,6 +16667,98 @@
       },
       "required": [
         "accepted"
+      ],
+      "type": "object"
+    },
+    "StorageGroup": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/StorageKind"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "token",
+        "bytes",
+        "count"
+      ],
+      "type": "object"
+    },
+    "StorageKind": {
+      "enum": [
+        "outputs",
+        "logs",
+        "downloads",
+        "staging"
+      ],
+      "type": "string"
+    },
+    "StorageReport": {
+      "properties": {
+        "artifacts_days": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "logs_days": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "samples": {
+          "items": {
+            "$ref": "#/$defs/StorageSample"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionStorage"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "artifacts_days",
+        "logs_days",
+        "sessions",
+        "samples"
+      ],
+      "type": "object"
+    },
+    "StorageSample": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "bytes"
       ],
       "type": "object"
     },
@@ -19181,6 +19506,11 @@
           "default": "steering",
           "description": "会话运行中按 Enter：`steering` 并入当前提示，`interrupt` 先停下再提问。"
         },
+        "auto_sort_workspaces": {
+          "default": false,
+          "description": "会话栏按会话活动自动排列工作区，不覆盖手动顺序。",
+          "type": "boolean"
+        },
         "chat_width": {
           "$ref": "#/$defs/WebChatWidth",
           "default": "standard",
@@ -20546,6 +20876,15 @@
         },
         "type": "ClientUpdateCapabilities"
       },
+      "config/check_shell": {
+        "params": {
+          "$ref": "#/$defs/ShellCheckParams"
+        },
+        "result": {
+          "$ref": "#/$defs/ShellCheckResult"
+        },
+        "type": "ShellCheck"
+      },
       "config/get": {
         "params": {
           "$ref": "#/$defs/ConfigGetParams"
@@ -21612,6 +21951,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "SkillsProgress"
+      },
+      "storage/usage": {
+        "params": {
+          "$ref": "#/$defs/StorageReport"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "StorageUsage"
       },
       "web/session_meta_updated": {
         "params": {

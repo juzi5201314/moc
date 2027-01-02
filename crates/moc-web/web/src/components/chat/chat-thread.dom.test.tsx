@@ -10,7 +10,7 @@ import {
   hydrateLiveOperation,
 } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
-import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
+import type { JobInfo, SessionInfo, SessionUpdate, TranscriptEntry } from "@/protocol/types";
 import * as actions from "@/store/actions";
 import { useConnection } from "@/store/connection";
 import * as fileActions from "@/store/files";
@@ -616,6 +616,32 @@ afterEach(() => {
   else Reflect.deleteProperty(navigator, "clipboard");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("连接重试不收起工作段，等待时手动收起后恢复生成也不自动展开", () => {
+  mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "question", text: "检查项目", images: [], atMs: 0 },
+    { kind: "reasoning", id: "thought", text: "检查依赖", atMs: 1000, durationMs: 2000 },
+  ];
+  applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m", at_ms: 0 });
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const work = thread.getByRole("button", { name: /^Working/, expanded: true });
+  const update = (event: SessionUpdate) =>
+    act(() => useTranscript.getState().mutate(info.id, (current) => applyUpdate(current, event)));
+
+  update({ type: "generation_retry", prompt_id: "p", message: "连接中断", retry_in_ms: 5000 });
+  expect(work.getAttribute("aria-expanded")).toBe("true");
+  expect(thread.getByRole("button", { name: /Retrying/ })).toBe(work);
+  fireEvent.click(work);
+  expect(thread.getByText(/连接中断/)).toBeTruthy();
+  update({ type: "generation_started", prompt_id: "p" });
+  expect(thread.queryByText(/连接中断/)).toBeNull();
+  expect(work.isConnected).toBe(true);
+  expect(work.getAttribute("aria-expanded")).toBe("false");
+  thread.unmount();
 });
 
 it("连续重试复用同一行，结构化与旧文案倒计时均准确更新并在恢复生成后移除", async () => {

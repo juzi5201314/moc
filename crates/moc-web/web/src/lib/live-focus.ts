@@ -3,7 +3,7 @@
 
 import { resolveToolArtifact } from "@/lib/artifacts";
 import { t } from "@/lib/i18n";
-import { grepTarget, parseArgs, toolDisplayName, toolHeadline } from "@/lib/tool-view";
+import { grepScope, grepTarget, parseArgs, toolDisplayName, toolHeadline } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activityKind, isStreamingReasoning } from "@/lib/turn";
 import type { LiveProviderWait } from "@/protocol/types";
@@ -562,7 +562,7 @@ export function formatToolFocus(tool: ToolBlock, phase: ToolFocusPhase = "active
     }
     case "grep": {
       let pattern = grepTarget(args);
-      let scope = scopeBaseName(str(args, "path"));
+      let scope = scopeBaseName(grepScope(args));
       if (!pattern && pTarget) {
         if (looksLikePath(pTarget) && !scope) scope = scopeBaseName(pTarget);
         else pattern = pTarget;

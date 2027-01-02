@@ -63,8 +63,8 @@ struct Settings {
 pub(crate) struct Service {
     settings: Arc<Settings>,
     state: watch::Sender<UpdateStatus>,
+    #[cfg(feature = "web")]
     pub(crate) staged: Arc<parking_lot::Mutex<Option<install::Staged>>>,
-    pub(crate) coordinated_restart: bool,
 }
 
 impl Service {
@@ -75,39 +75,42 @@ impl Service {
             && asset_file_name(CURRENT_VERSION).is_some();
         let service = Self::new(home, exe, supported);
         if supported {
-            let scheduled = service.clone();
-            moc_shared::task::spawn(async move {
-                loop {
-                    let enabled = !scheduled.settings.disabled.exists();
-                    scheduled.state.send_if_modified(|s| {
-                        if s.auto_check == enabled {
-                            return false;
-                        }
-                        s.auto_check = enabled;
-                        true
-                    });
-                    let mut delay = INTERVAL;
-                    if enabled {
-                        if let Some((offer, remaining)) = scheduled.cached() {
-                            scheduled.state.send_if_modified(|s| {
-                                if !s.auto_check
-                                    || !matches!(s.phase, Phase::Idle | Phase::Available)
-                                {
-                                    return false;
-                                }
-                                Self::publish(s, offer);
-                                true
-                            });
-                            delay = remaining;
-                        } else {
-                            scheduled.start_check(false);
-                        }
-                    }
-                    tokio::time::sleep(delay).await;
-                }
-            });
+            moc_shared::task::spawn(service.clone().run_checks());
         }
         service
+    }
+
+    async fn run_checks(self) {
+        // 缓存只用于合并运行期间的定时检查，避免重启后错过新版本。
+        self.start_check(false);
+        let mut delay = INTERVAL;
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = INTERVAL;
+            let enabled = !self.settings.disabled.exists();
+            self.state.send_if_modified(|s| {
+                if s.auto_check == enabled {
+                    return false;
+                }
+                s.auto_check = enabled;
+                true
+            });
+            if !enabled {
+                continue;
+            }
+            if let Some((offer, remaining)) = self.cached() {
+                self.state.send_if_modified(|s| {
+                    if !s.auto_check || !matches!(s.phase, Phase::Idle | Phase::Available) {
+                        return false;
+                    }
+                    Self::publish(s, offer);
+                    true
+                });
+                delay = remaining;
+            } else {
+                self.start_check(false);
+            }
+        }
     }
 
     fn new(home: PathBuf, exe: PathBuf, supported: bool) -> Self {
@@ -142,8 +145,8 @@ impl Service {
         Self {
             settings: Arc::new(settings),
             state,
+            #[cfg(feature = "web")]
             staged: Default::default(),
-            coordinated_restart: false,
         }
     }
 
@@ -308,7 +311,9 @@ impl UpdateService for Service {
             let result = service.perform_install(&target).await;
             service.state.send_modify(|s| match result {
                 Ok(()) => s.phase = Phase::Ready,
-                Err(ref error) if service.coordinated_restart && error.is::<install::Staged>() => {
+                // 内嵌和共享 Core 都持有映像锁，Web 确认重启后才替换程序。
+                #[cfg(feature = "web")]
+                Err(ref error) if error.is::<install::Staged>() => {
                     *service.staged.lock() = error.downcast_ref::<install::Staged>().cloned();
                     s.phase = Phase::Ready;
                 }

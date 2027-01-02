@@ -7,10 +7,12 @@ import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
 import { WorktreeBanner } from "@/components/chat/worktree-banner";
+import { ChunkErrorBoundary } from "@/components/common/chunk-error-boundary";
 import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
+import { ShellCheckDialog } from "@/components/dialogs/shell-check-dialog";
 import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
@@ -32,6 +34,7 @@ import { useConnection } from "@/store/connection";
 import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { connectRemote, useRemote } from "@/store/remote";
+import { refreshSessionsOnResume } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import { useTabs } from "@/store/tabs";
 import { getThreadScroll } from "@/store/thread-scroll";
@@ -101,10 +104,22 @@ function useKeepMounted(active: boolean, delayMs = 250): boolean {
 }
 
 /** 懒加载模态框宿主：未打开前不拉取分包；关闭后延迟 250ms 卸载以保留退场动效与关闭副作用。 */
-function LazyModal({ active, children }: { active: boolean; children: ReactNode }) {
+function LazyModal({
+  active,
+  onDismiss,
+  children,
+}: {
+  active: boolean;
+  onDismiss?: () => void;
+  children: ReactNode;
+}) {
   const mounted = useKeepMounted(active);
   if (!mounted) return null;
-  return <Suspense fallback={null}>{children}</Suspense>;
+  return (
+    <ChunkErrorBoundary variant="modal" resetKey={active} onDismiss={onDismiss}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </ChunkErrorBoundary>
+  );
 }
 
 /** 检查面板分包加载占位：150ms 内不闪旋转图标，避免本地命中缓存时出现抖动。 */
@@ -208,7 +223,7 @@ export function App() {
   const showFocusedSpinner = useDelayedFlag(Boolean(focusedAgentId && !focusedReady), 150);
 
   useEffect(() => {
-    rpc.connect();
+    rpc.connect(refreshSessionsOnResume);
     return () => rpc.dispose();
   }, []);
 
@@ -261,46 +276,52 @@ export function App() {
       <LazyMotion features={domAnimation}>
         <TooltipProvider delayDuration={300}>
           {inPlayground ? (
-            <Suspense
-              fallback={
-                <div className="flex h-dvh w-screen items-center justify-center bg-background">
-                  <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
-                </div>
-              }
-            >
-              <ImagePlaygroundApp />
-            </Suspense>
+            <ChunkErrorBoundary variant="page" resetKey={route}>
+              <Suspense
+                fallback={
+                  <div className="flex h-dvh w-screen items-center justify-center bg-background">
+                    <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                  </div>
+                }
+              >
+                <ImagePlaygroundApp />
+              </Suspense>
+            </ChunkErrorBoundary>
           ) : route === "plugins" ? (
             <AppFrame
               main={
-                <Suspense
-                  fallback={
-                    <div className="flex flex-1 items-center justify-center">
-                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                <ChunkErrorBoundary variant="page" resetKey={route}>
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center">
+                        <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                      </div>
+                    }
+                  >
+                    <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <PluginsPage />
                     </div>
-                  }
-                >
-                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                    <PluginsPage />
-                  </div>
-                </Suspense>
+                  </Suspense>
+                </ChunkErrorBoundary>
               }
               rightbar={null}
             />
           ) : route === "reports" ? (
             <AppFrame
               main={
-                <Suspense
-                  fallback={
-                    <div className="flex flex-1 items-center justify-center">
-                      <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                <ChunkErrorBoundary variant="page" resetKey={route}>
+                  <Suspense
+                    fallback={
+                      <div className="flex flex-1 items-center justify-center">
+                        <Loader2Icon className="size-5 animate-spin text-text-tertiary" />
+                      </div>
+                    }
+                  >
+                    <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
+                      <ReportsPage />
                     </div>
-                  }
-                >
-                  <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                    <ReportsPage />
-                  </div>
-                </Suspense>
+                  </Suspense>
+                </ChunkErrorBoundary>
               }
               rightbar={null}
             />
@@ -374,9 +395,15 @@ export function App() {
                 }
                 rightbar={
                   inspectorMounted ? (
-                    <Suspense fallback={<InspectorLoadingFallback />}>
-                      <InspectorPanel sessionId={sessionId} />
-                    </Suspense>
+                    <ChunkErrorBoundary
+                      variant="panel"
+                      resetKey={`${sessionId}:${panelOpen}`}
+                      onDismiss={() => usePanel.getState().setOpen(sessionId, false)}
+                    >
+                      <Suspense fallback={<InspectorLoadingFallback />}>
+                        <InspectorPanel sessionId={sessionId} />
+                      </Suspense>
+                    </ChunkErrorBoundary>
                   ) : null
                 }
                 rightbarOpen={panelOpen}
@@ -384,52 +411,83 @@ export function App() {
                 onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}
                 onRestoreRightbar={() => usePanel.getState().setMaximized(sessionId, false)}
               />
-              <LazyModal active={folderPickerOpen}>
+              <LazyModal
+                active={folderPickerOpen}
+                onDismiss={() => useUi.getState().set({ folderPicker: { open: false } })}
+              >
                 <WorkspacePicker />
               </LazyModal>
-              <LazyModal active={paletteOpen}>
+              <LazyModal
+                active={paletteOpen}
+                onDismiss={() => useUi.getState().set({ palette: false })}
+              >
                 <CommandPalette />
               </LazyModal>
-              <LazyModal active={quickOpen}>
+              <LazyModal
+                active={quickOpen}
+                onDismiss={() => useUi.getState().set({ quickOpen: false })}
+              >
                 <QuickOpenDialog sessionId={sessionId} />
               </LazyModal>
               <FileCloseConfirm sessionId={sessionId} />
               <DeleteSessionDialog />
               <DeleteWorkspaceDialog />
-              <LazyModal active={toolsSession !== null}>
+              <LazyModal
+                active={toolsSession !== null}
+                onDismiss={() => useUi.getState().set({ toolsSession: null })}
+              >
                 <ToolsDialog
                   sessionId={toolsSession}
                   onClose={() => useUi.getState().set({ toolsSession: null })}
                 />
               </LazyModal>
-              <LazyModal active={featuresOpen}>
+              <LazyModal
+                active={featuresOpen}
+                onDismiss={() => useUi.getState().set({ features: false })}
+              >
                 <FeaturesDialog />
               </LazyModal>
-              <LazyModal active={doctorOpen}>
+              <ShellCheckDialog />
+              <LazyModal
+                active={doctorOpen}
+                onDismiss={() => useUi.getState().set({ doctor: false })}
+              >
                 <DoctorDialog />
               </LazyModal>
-              <LazyModal active={monitorOpen}>
+              <LazyModal
+                active={monitorOpen}
+                onDismiss={() => useUi.getState().set({ monitor: false })}
+              >
                 <MonitorDialog />
               </LazyModal>
-              <LazyModal active={worktreesOpen}>
+              <LazyModal
+                active={worktreesOpen}
+                onDismiss={() => useUi.getState().set({ worktrees: { open: false } })}
+              >
                 <WorktreesDialog />
               </LazyModal>
-              <LazyModal active={contextDialogOpen}>
+              <LazyModal
+                active={contextDialogOpen}
+                onDismiss={() => useUi.getState().set({ contextDialog: null })}
+              >
                 <ContextDialog />
               </LazyModal>
             </>
           )}
-          <LazyModal active={settingsOpen}>
+          <LazyModal
+            active={settingsOpen}
+            onDismiss={() => useUi.getState().set({ settings: { open: false } })}
+          >
             <SettingsFrame>
               <SettingsContent source={settingsDialog} dialog>
                 {(Settings) => <Settings />}
               </SettingsContent>
             </SettingsFrame>
           </LazyModal>
-          <LazyModal active={updateOpen}>
+          <LazyModal active={updateOpen} onDismiss={() => useUpdates.getState().setOpen(false)}>
             <UpdateDialog />
           </LazyModal>
-          <LazyModal active={remoteOpen}>
+          <LazyModal active={remoteOpen} onDismiss={() => useRemote.getState().setOpen(false)}>
             <RemoteDialog />
           </LazyModal>
           <SessionAlertSyncHost />

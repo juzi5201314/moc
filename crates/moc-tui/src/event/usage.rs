@@ -321,7 +321,11 @@ pub(super) fn swarm_lines(
             } else {
                 String::new()
             };
-            lines.push(format!("  ↳ {}{info}", row.model));
+            let label = moc_shared::model::decision_usage_label(&row.model);
+            lines.push(format!(
+                "  ↳ {}{info}",
+                label.as_deref().unwrap_or(&row.model)
+            ));
         }
     }
     lines[0] = format!(
@@ -434,7 +438,8 @@ pub(super) fn usage_table_with_models(
         .models
         .iter()
         .map(|summary| {
-            let label = crate::app::model_selector_label(&summary.model);
+            let label = moc_shared::model::decision_usage_label(&summary.model)
+                .unwrap_or_else(|| crate::app::model_selector_label(&summary.model));
             // 后代会话的用量行标出来源：Fusion sidekick 与普通子代理。
             let label = match summary.source {
                 moc_protocol::methods::UsageSource::Sidekick => format!("{label} (sidekick)"),

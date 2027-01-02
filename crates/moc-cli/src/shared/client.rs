@@ -125,12 +125,13 @@ impl Client {
     #[cfg(feature = "web")]
     pub(crate) async fn web(
         self,
-        listener: tokio::net::TcpListener,
+        mut listener: moc_web::WebListener,
         shutdown: impl Future<Output = ()>,
     ) -> anyhow::Result<Option<crate::update::Staged>> {
         let mut restart = timeout(TIMEOUT, self.open(Open::Restart)).await??;
         let staged = recv(&mut restart);
         tokio::pin!(staged);
+        let mut scope = timeout(TIMEOUT, self.open(Open::Listen)).await??;
         let _close = self.closed.clone().drop_guard();
         let mut connections = tokio::task::JoinSet::new();
         tokio::pin!(shutdown);
@@ -138,9 +139,12 @@ impl Client {
             tokio::select! {
                 _ = &mut shutdown => return Ok(None),
                 result = &mut staged => return result,
+                request = scope.read_u8() => {
+                    let ok = listener.rebind(request? == 1).await;
+                    scope.write_u8(u8::from(ok)).await?;
+                }
                 Some(_) = connections.join_next() => (),
-                accepted = listener.accept() => {
-                    let (tcp, addr) = accepted?;
+                (tcp, addr) = listener.accept() => {
                     let client = self.clone();
                     connections.spawn(async move { client.forward(Open::Http(addr), tcp).await });
                 }

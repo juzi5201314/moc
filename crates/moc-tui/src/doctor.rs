@@ -8,6 +8,21 @@ use crate::render::graphics::GraphicsProto;
 use crate::theme::ColorLevel;
 use moc_i18n::t;
 
+pub(crate) fn shell_label(report: &moc_protocol::ShellReport) -> String {
+    match &report.runtime_version {
+        Some(version) => format!("{} · MSYS2 {version}", report.shell),
+        None => report.shell.clone(),
+    }
+}
+
+pub(crate) fn shell_download() -> String {
+    format!(
+        "{}\n{}",
+        t!("tui.shell_check.preview"),
+        "https://github.com/git-for-windows/git-snapshots/releases/tag/prerelease-2.98.0-rc2.windows.1-8-gbc7d710cfd-20261217105111"
+    )
+}
+
 /// 汇总当前终端能力：每行一项，可行的修复建议随附在对应行内。
 pub fn report(app: &App, browser: &moc_protocol::methods::BrowserProbeResult) -> String {
     let mut lines = vec![t!("tui.doctor.title").into_owned()];
@@ -91,6 +106,23 @@ pub fn report(app: &App, browser: &moc_protocol::methods::BrowserProbeResult) ->
 
     lines.push(t!("tui.doctor.notify").into_owned());
 
+    if let Some(report) = &app.shell_report {
+        use moc_protocol::ShellCheckStatus;
+        let result = match report.status {
+            ShellCheckStatus::Ready => t!("tui.shell_check.ready"),
+            ShellCheckStatus::IncompatibleMsys => t!("tui.shell_check.message"),
+            ShellCheckStatus::Incompatible => t!("core.err.shell_incompatible"),
+            ShellCheckStatus::Failed => t!("tui.shell_check.failed"),
+        };
+        lines.push(format!("Shell · {}: {result}", shell_label(report)));
+        lines.push(format!("  {}", report.path));
+        if let Some(detail) = &report.detail {
+            lines.push(format!("  {detail}"));
+        }
+        if report.status == ShellCheckStatus::IncompatibleMsys {
+            lines.push(shell_download());
+        }
+    }
     let modes = app
         .sandbox_modes
         .iter()
