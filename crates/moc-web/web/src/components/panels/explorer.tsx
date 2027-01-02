@@ -174,6 +174,7 @@ function FilesExplorerBody({
 }) {
   const t = useT();
   const root = useFiles((state) => state.bySession[sessionId]?.root ?? "workspace");
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -183,11 +184,12 @@ function FilesExplorerBody({
       ) : !cwd && root === "workspace" ? (
         <PanelEmpty title={t("ft.no_cwd")} />
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto pb-3">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pb-3">
           <FileTree
             sessionId={sessionId}
             workspaceRoot={workspaceRoot}
             onSelectFile={onSelectFile}
+            scrollRef={scrollRef}
           />
         </div>
       )}
