@@ -2,10 +2,10 @@
 
 use std::path::Path;
 
-use crate::hashline::{FileSnapshot, LineEnding};
+use crate::{FileSnapshot, LineEnding};
 
 /// 快照和只读分块共用文件大小、二进制检查。
-pub(crate) fn read_bytes(
+pub fn read_bytes(
     path: &Path,
     max_file_bytes: u64,
 ) -> std::io::Result<(std::fs::Metadata, Vec<u8>)> {
@@ -42,7 +42,7 @@ pub(crate) fn read_bytes(
     Ok((metadata, bytes))
 }
 
-pub(crate) fn normalized_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+pub fn normalized_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     let content = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text = String::from_utf8_lossy(content);
     if text.contains('\r') {
@@ -55,7 +55,7 @@ pub(crate) fn normalized_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 /// 当前磁盘文件的 UTF-8 视图、行尾、BOM 以及文件 epoch。
 pub fn read_snapshot(path: &Path, max_file_bytes: u64) -> Result<FileSnapshot, std::io::Error> {
     let (metadata, bytes) = read_bytes(path, max_file_bytes)?;
-    let identity = crate::hashline::SnapshotId::from_metadata_and_bytes(&metadata, &bytes);
+    let identity = crate::SnapshotId::from_metadata_and_bytes(&metadata, &bytes);
     let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
     let line_ending = if bytes.windows(2).any(|window| window == b"\r\n") {
         LineEnding::CrLf

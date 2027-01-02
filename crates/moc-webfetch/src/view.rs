@@ -6,7 +6,7 @@ use super::{ExtractResponse, ExtractResult};
 
 const DISPLAY_BYTES: usize = 16 * 1024;
 
-pub(crate) async fn mark_seen(
+pub async fn mark_seen(
     root: &std::path::Path,
     response: &mut ExtractResponse,
     query: Option<&str>,
@@ -31,7 +31,7 @@ pub(crate) async fn mark_seen(
         })
         .collect();
     let seen = moc_shared::task::spawn_blocking(move || -> std::io::Result<_> {
-        let cache = crate::cache::CacheDir::lock(&directory)?;
+        let cache = moc_shared::cache::CacheDir::lock(&directory)?;
         cache.retain_newest(MAX_MARKERS - keys.len(), 0, |name| {
             super::documents::is_cache_key(name) && !keys.iter().any(|key| key == name)
         })?;
@@ -290,10 +290,15 @@ fn short(text: &str, bytes: usize) -> String {
     output
 }
 
-pub(crate) fn render(response: &ExtractResponse, query: Option<&str>, max_chars: usize) -> String {
+pub fn render(
+    response: &ExtractResponse,
+    query: Option<&str>,
+    max_chars: usize,
+    estimate_tokens: impl Fn(&str) -> u64,
+) -> String {
     let pages: Vec<_> = response.results.iter().map(|page| serde_json::json!({
         "url": short(&page.url, 64), "title": page.title.as_deref().map(|title| short(title, 64)),
-        "tokens": crate::compact::estimate_tokens(&page.raw_content), "truncated": page.truncated,
+        "tokens": estimate_tokens(&page.raw_content), "truncated": page.truncated,
         "artifact": page.artifact, "cached": page.cached,
     })).chain(response.failed.iter().map(|page| serde_json::json!({
         "url": short(&page.url, 64), "error": short(&page.error, 64),
@@ -397,7 +402,9 @@ mod tests {
                 .collect(),
             failed: Vec::new(),
         };
-        let first = render(&response, Some("temperature"), 500_000);
+        let first = render(&response, Some("temperature"), 500_000, |text| {
+            text.len().div_ceil(4) as u64
+        });
         assert!(first.len() <= DISPLAY_BYTES);
         for page in &response.results {
             assert!(first.contains(page.artifact.as_deref().unwrap()));
@@ -411,7 +418,9 @@ mod tests {
             .await
             .unwrap();
         assert!(response.results.iter().all(|page| page.view_repeated));
-        let repeated = render(&response, Some("temperature"), 500_000);
+        let repeated = render(&response, Some("temperature"), 500_000, |text| {
+            text.len().div_ceil(4) as u64
+        });
         assert!(!repeated.contains("Controls sampling"));
         for page in &response.results {
             assert!(repeated.contains(page.artifact.as_deref().unwrap()));

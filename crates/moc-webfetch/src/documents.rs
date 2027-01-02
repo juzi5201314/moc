@@ -87,17 +87,7 @@ impl DocumentStore {
                 Path::new(name).components().count() == 1 && name.starts_with("web-")
             })
             .ok_or_else(|| WebFetchFailure::message("invalid web document artifact"))?;
-        let path = crate::session::packed::physical(&self.root.join(dir), file);
-        let content = if crate::session::packed::is_packed(&path) {
-            moc_shared::task::spawn_blocking(move || {
-                String::from_utf8(crate::session::packed::decode(&path)?)
-                    .map_err(std::io::Error::other)
-            })
-            .await
-            .map_err(std::io::Error::other)?
-        } else {
-            tokio::fs::read_to_string(path).await
-        };
+        let content = read_artifact(&self.root.join(dir), dir == "outputs", file).await;
         page.raw_content = match content {
             Ok(content) => content,
             // 维护可能已回收无引用的快照，索引失效与尚未抓取等价。
@@ -111,7 +101,7 @@ impl DocumentStore {
     pub async fn save(&self, page: &mut ExtractResult) -> Result<(), WebFetchFailure> {
         let directory = self.root.join("outputs");
         tokio::fs::create_dir_all(&directory).await?;
-        let name = format!("web-{}.md", crate::ids::entry_id());
+        let name = format!("web-{}.md", moc_shared::entry_id());
         tokio::fs::write(directory.join(&name), page.raw_content.as_bytes()).await?;
         page.artifact = Some(format!("artifact://outputs/{name}"));
         let mut indexes = vec![self.index.clone()];
@@ -122,7 +112,7 @@ impl DocumentStore {
         // 索引原子替换；读者要么得到旧快照，要么得到已经完整写入的新快照。
         moc_shared::task::spawn_blocking(move || -> std::io::Result<()> {
             let parent = indexes[0].parent().expect("URL 索引有父目录");
-            let cache = crate::cache::CacheDir::lock(parent)?;
+            let cache = moc_shared::cache::CacheDir::lock(parent)?;
             let bytes = metadata.len() as u64 * indexes.len() as u64;
             if bytes > INDEX_BYTES {
                 for index in &indexes {
@@ -148,6 +138,48 @@ impl DocumentStore {
         .await??;
         Ok(())
     }
+}
+
+const PACKED_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 读取已落盘的网页快照；若 `outputs/web-*.md` 已被会话压缩迁移为 `.zst`，透明解压回读。
+async fn read_artifact(dir: &Path, allow_packed: bool, file: &str) -> std::io::Result<String> {
+    let plain = dir.join(file);
+    if allow_packed && !plain.exists() {
+        let packed = plain.with_added_extension("zst");
+        if packed.is_file() {
+            return moc_shared::task::spawn_blocking(move || {
+                let bytes = decode_packed(&packed)?;
+                String::from_utf8(bytes).map_err(std::io::Error::other)
+            })
+            .await
+            .map_err(std::io::Error::other)?;
+        }
+    }
+    tokio::fs::read_to_string(plain).await
+}
+
+fn decode_packed(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let invalid = || std::io::Error::new(ErrorKind::InvalidData, "会话压缩文件校验失败");
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > PACKED_MAX_BYTES {
+        return Err(invalid());
+    }
+    let mut header = [0u8; 18];
+    let mut file = std::fs::File::open(path)?;
+    let n = meta.len().min(header.len() as u64) as usize;
+    file.read_exact(&mut header[..n])?;
+    let expected = zstd::zstd_safe::get_frame_content_size(&header[..n])
+        .ok()
+        .flatten()
+        .filter(|size| *size <= PACKED_MAX_BYTES)
+        .ok_or_else(invalid)? as usize;
+    let data = zstd::bulk::decompress(&std::fs::read(path)?, expected)?;
+    if data.len() != expected {
+        return Err(invalid());
+    }
+    Ok(data)
 }
 
 #[cfg(test)]

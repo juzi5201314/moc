@@ -13,8 +13,9 @@ use super::http::{
     BatchBudget, HttpFetcher, MAX_BATCH_BYTES, WebFetchFailure, content_type_essence, decode_body,
 };
 use super::sites::{self, SiteEndpoints};
-use super::{ExtractFailed, ExtractRequest, ExtractResponse, ExtractResult, WebFetchError};
-use crate::config::ResolvedWebFetch;
+use super::{
+    ExtractFailed, ExtractRequest, ExtractResponse, ExtractResult, WebFetchConfig, WebFetchError,
+};
 
 const FETCH_CONCURRENCY: usize = 4;
 const MAX_URLS: usize = 20;
@@ -29,7 +30,7 @@ pub(super) struct NativeFetcher {
 
 impl NativeFetcher {
     pub(super) fn new(
-        config: &ResolvedWebFetch,
+        config: &WebFetchConfig,
         cache_dir: &std::path::Path,
         client: reqwest::Client,
     ) -> Self {
@@ -44,12 +45,12 @@ impl NativeFetcher {
 
     #[cfg(test)]
     pub(super) fn with_endpoints(
-        config: &ResolvedWebFetch,
+        config: &WebFetchConfig,
         endpoints: SiteEndpoints,
         cache_dir: &std::path::Path,
     ) -> Self {
         Self {
-            client: super::client(&moc_network::Route::direct()),
+            client: super::build_client(&moc_network::Route::direct()),
             timeout: Duration::from_secs(config.timeout_secs),
             max_bytes: config.max_bytes,
             endpoints,
@@ -317,12 +318,11 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use crate::config::ResolvedWebFetch;
-    use crate::webfetch::sites::SiteEndpoints;
+    use crate::WebFetchConfig;
+    use crate::sites::SiteEndpoints;
 
-    fn config(max_bytes: usize, max_chars: usize) -> ResolvedWebFetch {
-        ResolvedWebFetch {
-            enabled: true,
+    fn config(max_bytes: usize, max_chars: usize) -> WebFetchConfig {
+        WebFetchConfig {
             timeout_secs: 5,
             max_bytes,
             max_chars,
@@ -508,7 +508,12 @@ mod tests {
             tokio::fs::read_to_string(&saved_path).await.unwrap(),
             original.trim()
         );
-        let view = super::super::view::render(&first, Some("temperature"), config.max_chars);
+        let view = super::super::view::render(
+            &first,
+            Some("temperature"),
+            config.max_chars,
+            |text| text.len().div_ceil(4) as u64,
+        );
         assert!(view.contains(saved));
         assert!(!view.contains("END-OF-DOCUMENT"));
         server.verify().await;

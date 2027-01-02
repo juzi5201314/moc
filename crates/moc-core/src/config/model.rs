@@ -314,23 +314,7 @@ where
 }
 
 /// 配置文件中的逐字段定价覆写；未填项继承在线自动匹配价，`input`/`output` 无匹配时按 `0` 处理。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ModelPricingOverride {
-    pub input: Option<f64>,
-    pub output: Option<f64>,
-    pub cache_read: Option<f64>,
-    pub cache_write: Option<f64>,
-}
-
-impl ModelPricingOverride {
-    pub fn is_empty(&self) -> bool {
-        self.input.is_none()
-            && self.output.is_none()
-            && self.cache_read.is_none()
-            && self.cache_write.is_none()
-    }
-}
+pub use moc_pricing::ModelPricingOverride;
 
 /// 保留未填写项，通配规则和模型显式值合并后再逐项继承供应商策略。
 #[derive(Clone, Default, Deserialize)]

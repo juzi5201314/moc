@@ -25,6 +25,7 @@ mod loop_guard_flow;
 mod model_selection_flow;
 mod plugin_flow;
 mod plugin_persistence;
+mod pricing_flow;
 mod prompt_flow;
 mod ptc_flow;
 mod queue_flow;

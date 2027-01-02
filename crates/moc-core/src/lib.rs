@@ -14,7 +14,7 @@ pub fn version() -> &'static str {
 }
 
 pub(crate) mod agents;
-mod cache;
+pub(crate) use moc_shared::cache;
 pub(crate) use moc_chart as chart;
 pub(crate) mod clm;
 pub mod compact;
@@ -25,7 +25,7 @@ pub(crate) mod fs;
 mod fusion_view;
 pub(crate) mod goal;
 pub(crate) mod grill;
-pub mod hashline;
+pub use moc_hashline as hashline;
 pub use moc_shared::i18n;
 pub mod ids;
 pub(crate) mod limits;
@@ -44,7 +44,6 @@ pub mod system_prompt;
 mod tips;
 pub mod tools;
 pub(crate) mod turbo;
-pub(crate) mod webfetch;
 pub mod worktree;
 pub use service::{Core, CoreServer};
 

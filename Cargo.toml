@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-env-types", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-network", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-web-host", "crates/moc-workspace-hack"]
+members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-env-types", "crates/moc-hashline", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-network", "crates/moc-plugin", "crates/moc-pricing", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-web-host", "crates/moc-webfetch", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -84,10 +84,16 @@ moc-network = { path = "crates/moc-network" }
 moc-tok = { path = "crates/moc-tok" }
 # 纯文本表格→图表语义规划层（零外部依赖）
 moc-chart = { path = "crates/moc-chart" }
+# 文件快照 tag、行号重映射与原子编辑（独立叶子 crate，提前并行编译）
+moc-hashline = { path = "crates/moc-hashline" }
+# 在线模型价格目录、持久化缓存、多源匹配与定时刷新（独立叶子 crate）
+moc-pricing = { path = "crates/moc-pricing" }
 # 前端与核心共用的轻量运行时基础库与宿主契约（打破前端与 moc-core 串行编译依赖）
 moc-shared = { path = "crates/moc-shared" }
 # Web 前端专属宿主契约与浏览器 DTO 映射（隔离 moc-browser 与生图重型依赖，避免波及 TUI / ACP）
 moc-web-host = { path = "crates/moc-web-host" }
+# 本地网页抓取、站点 handler 与有界视图（隔离 htmd/encoding_rs/roxmltree 独占依赖闭包）
+moc-webfetch = { path = "crates/moc-webfetch" }
 # 工作区内部特征统一占位库（零新外部依赖，消除切换 -p / build / test 的级联重编）
 moc-workspace-hack = { path = "crates/moc-workspace-hack" }
 # 图像编解码（moc-llm / moc-browser / moc-tui / moc-web 统一 feature 集合；AVIF 仅 moc-web 直接走 ravif，避免 rav1e 阻塞关键路径）

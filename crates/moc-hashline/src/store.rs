@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock};
 
-use crate::hashline::{content_hash, tag_of};
+use crate::{content_hash, tag_of};
 use delivery::SavedFile;
-pub(crate) use delivery::{Revoked, append_missing_range};
+pub use delivery::{Revoked, append_missing_range};
 
 mod delivery;
 mod persistence;
@@ -86,7 +86,7 @@ impl SnapshotId {
             }
         }
     }
-    pub(crate) fn from_metadata_and_bytes(metadata: &std::fs::Metadata, bytes: &[u8]) -> Self {
+    pub fn from_metadata_and_bytes(metadata: &std::fs::Metadata, bytes: &[u8]) -> Self {
         let mut snapshot = Self::from_metadata(metadata);
         snapshot.content_hash = xxhash_rust::xxh3::xxh3_128(bytes);
         snapshot
@@ -402,7 +402,7 @@ impl AnchorRollbackGuard<'_> {
     }
 
     /// 每段必须独立包含完整页面，不能跨越截断标记拼接。
-    pub(crate) fn retain_visible(mut self, parts: &[&str]) -> Revoked {
+    pub fn retain_visible(mut self, parts: &[&str]) -> Revoked {
         self.active = false;
         self.store.rollback_scope(parts)
     }
@@ -460,7 +460,7 @@ impl UndoHistory {
 }
 
 #[derive(Clone)]
-pub(crate) struct UndoRecord {
+pub struct UndoRecord {
     pub bytes: Arc<[u8]>,
     pub expected: SnapshotId,
 }
@@ -491,7 +491,7 @@ impl AnchorStore {
     }
 
     /// 合并输出被截断时，只撤销这批转发读取，保留脚本先前的读取和编辑。
-    pub(crate) fn begin_forwarded_reads(&self) -> AnchorRollbackGuard<'_> {
+    pub fn begin_forwarded_reads(&self) -> AnchorRollbackGuard<'_> {
         let mut rollback = self.rollback.lock();
         debug_assert!(rollback.forwarded.is_none());
         rollback.forwarded = Some(HashMap::new());
@@ -562,7 +562,7 @@ impl AnchorStore {
         self.files.read().get(path).cloned()
     }
 
-    pub(crate) fn current_tag(&self, path: &Path) -> Option<u16> {
+    pub fn current_tag(&self, path: &Path) -> Option<u16> {
         self.files.read().get(path)?.current_tag()
     }
 
@@ -584,7 +584,7 @@ impl AnchorStore {
     }
 
     /// 流式读取只需登记与完整快照相同的摘要和行数，不保留未展示行。
-    pub(crate) fn record_page(
+    pub fn record_page(
         &self,
         path: PathBuf,
         epoch: SnapshotId,
@@ -610,7 +610,7 @@ impl AnchorStore {
             .or_default()
             .serve_digest(epoch, len, digest, windows);
         if let Some((text, offset)) = display {
-            text.replace_range(offset..offset + 4, &crate::hashline::tag_text(tag));
+            text.replace_range(offset..offset + 4, &crate::tag_text(tag));
             if let Some(saved) = saved {
                 // 路径取宿主生成的 [path#TAG]，不暴露资源的内部存储路径。
                 saved.track(epoch, windows, text, &text[1..offset - 1]);
@@ -643,7 +643,7 @@ impl AnchorStore {
     }
 
     /// 差异文本中的资源路径由工具层替换，必须等最终标题确定后再登记。
-    pub(crate) fn track_diff(
+    pub fn track_diff(
         &self,
         path: &Path,
         display: &str,
@@ -748,11 +748,11 @@ impl AnchorStore {
         true
     }
 
-    pub(crate) fn peek_undo(&self, path: &Path) -> Option<UndoRecord> {
+    pub fn peek_undo(&self, path: &Path) -> Option<UndoRecord> {
         self.undo.read().by_path.get(path)?.last().cloned()
     }
 
-    pub(crate) fn commit_undo(&self, path: &Path, restored: SnapshotId) {
+    pub fn commit_undo(&self, path: &Path, restored: SnapshotId) {
         let mut undo = self.undo.write();
         let popped = if let Some(stack) = undo.by_path.get_mut(path) {
             let popped = stack.pop();

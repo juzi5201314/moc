@@ -22,13 +22,95 @@ use moc_protocol::{
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use tokio::sync::{Mutex, Notify};
 
-use crate::CoreError;
-use crate::config::ResolvedConfig;
-use crate::config::model::ModelPricingOverride;
 use matcher::{PricingMatch, SourceIndex, resolve_across_sources, suggest_across_sources};
 use parse::{CatalogPriceEntry, SourceFormat, parse_payload};
+
+/// 价格目录配置与刷新错误。
+#[derive(Debug, Error)]
+pub enum PricingError {
+    #[error("{0}")]
+    Config(String),
+}
+
+/// 配置文件中的逐字段定价覆写；未填项继承在线自动匹配价，`input`/`output` 无匹配时按 `0` 处理。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelPricingOverride {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
+impl ModelPricingOverride {
+    pub fn is_empty(&self) -> bool {
+        self.input.is_none()
+            && self.output.is_none()
+            && self.cache_read.is_none()
+            && self.cache_write.is_none()
+    }
+}
+
+/// 价格状态统计所需的已配置模型摘要。
+#[derive(Debug, Clone)]
+pub struct ConfiguredModelInfo {
+    pub id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub base_url: String,
+    pub pricing: Option<ModelPricingOverride>,
+}
+
+/// 选择器命中当前配置模型时提供的精确线索。
+#[derive(Debug, Clone)]
+pub struct ResolvedModelHint {
+    pub provider_id: String,
+    pub model_id: String,
+    pub base_url: String,
+    pub pricing: Option<ModelPricingOverride>,
+}
+
+/// 价格目录服务所需的最小配置视图，解耦内核完整配置结构。
+pub trait PricingConfigView {
+    fn pricing(&self) -> &PricingConfig;
+    fn pricing_route(&self) -> &moc_network::Route;
+    fn resolve_model_hint(&self, selector: &str) -> Option<ResolvedModelHint>;
+    fn provider_base_url(&self, provider_id: &str) -> Option<&str>;
+    fn configured_models(&self) -> Vec<ConfiguredModelInfo>;
+}
+
+impl<T: PricingConfigView + ?Sized> PricingConfigView for Arc<T> {
+    fn pricing(&self) -> &PricingConfig {
+        (**self).pricing()
+    }
+
+    fn pricing_route(&self) -> &moc_network::Route {
+        (**self).pricing_route()
+    }
+
+    fn resolve_model_hint(&self, selector: &str) -> Option<ResolvedModelHint> {
+        (**self).resolve_model_hint(selector)
+    }
+
+    fn provider_base_url(&self, provider_id: &str) -> Option<&str> {
+        (**self).provider_base_url(provider_id)
+    }
+
+    fn configured_models(&self) -> Vec<ConfiguredModelInfo> {
+        (**self).configured_models()
+    }
+}
+
+/// 规范 Fusion 选择器 `fusion:lead+sidekick` 返回 lead 段，普通选择器原样返回。
+fn request_selector(selector: &str) -> &str {
+    match selector.strip_prefix(moc_shared::FUSION_PREFIX) {
+        Some(rest) => rest.split_once('+').map_or(rest, |(lead, _)| lead),
+        None => selector,
+    }
+}
 
 /// 内置价格源 ID 与默认地址。
 pub const SOURCE_MODELS_DEV: &str = "models.dev";
@@ -90,10 +172,10 @@ pub struct PricingSourceSpec {
 
 impl PricingSourceSpec {
     /// 解析配置里的单个价格源（不区分内置名大小写，自定义 URL 必须为合法 http/https）。
-    pub fn parse(raw: &str) -> Result<Self, CoreError> {
+    pub fn parse(raw: &str) -> Result<Self, PricingError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return Err(CoreError::Config(
+            return Err(PricingError::Config(
                 t!("core.pricing.source_invalid", value = raw).into_owned(),
             ));
         }
@@ -115,12 +197,12 @@ impl PricingSourceSpec {
             }),
             _ => {
                 let parsed = reqwest::Url::parse(trimmed).map_err(|_| {
-                    CoreError::Config(
+                    PricingError::Config(
                         t!("core.pricing.source_invalid", value = trimmed).into_owned(),
                     )
                 })?;
                 if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                    return Err(CoreError::Config(
+                    return Err(PricingError::Config(
                         t!("core.pricing.source_invalid", value = trimmed).into_owned(),
                     ));
                 }
@@ -135,9 +217,9 @@ impl PricingSourceSpec {
 }
 
 /// 校验 `[models.pricing]` 配置合法性。
-pub fn validate_pricing_config(config: &PricingConfig) -> Result<(), CoreError> {
+pub fn validate_pricing_config(config: &PricingConfig) -> Result<(), PricingError> {
     if config.refresh_interval_hours > MAX_REFRESH_INTERVAL_HOURS {
-        return Err(CoreError::Config(
+        return Err(PricingError::Config(
             t!("core.pricing.interval_invalid").into_owned(),
         ));
     }
@@ -150,7 +232,7 @@ pub fn validate_pricing_config(config: &PricingConfig) -> Result<(), CoreError> 
             || target.trim().is_empty()
             || target.chars().any(char::is_control)
         {
-            return Err(CoreError::Config(
+            return Err(PricingError::Config(
                 t!("core.pricing.alias_invalid", alias = alias, target = target).into_owned(),
             ));
         }
@@ -440,34 +522,35 @@ impl PricingService {
     /// 为指定模型自动推荐或按关键词检索可绑定的在线价格目录候选。
     pub fn suggest(
         &self,
-        config: &ResolvedConfig,
+        config: &impl PricingConfigView,
         selector: &str,
         query: Option<&str>,
         limit: usize,
     ) -> Vec<PricingCandidate> {
-        let specs = resolve_sources(&config.pricing);
+        let specs = resolve_sources(config.pricing());
         if specs.is_empty() {
             return Vec::new();
         }
-        let actual = crate::config::model::request_selector(selector);
+        let actual = request_selector(selector);
         let stripped = strip_builtin_thinking_level(actual);
-        let (provider_id, model_id, base_url) = if let Ok(resolved) = config.resolve_model(actual) {
-            (
-                resolved.provider_id,
-                resolved.model_id,
-                Some(resolved.llm.base_url),
-            )
-        } else {
-            let (p, m) = match stripped.split_once('/') {
-                Some((p, m)) if !p.is_empty() && !m.is_empty() => (p, m),
-                _ => ("", stripped),
+        let (provider_id, model_id, base_url) =
+            if let Some(resolved) = config.resolve_model_hint(actual) {
+                (
+                    resolved.provider_id,
+                    resolved.model_id,
+                    Some(resolved.base_url),
+                )
+            } else {
+                let (p, m) = match stripped.split_once('/') {
+                    Some((p, m)) if !p.is_empty() && !m.is_empty() => (p, m),
+                    _ => ("", stripped),
+                };
+                (
+                    p.to_owned(),
+                    m.to_owned(),
+                    config.provider_base_url(p).map(str::to_owned),
+                )
             };
-            (
-                p.to_owned(),
-                m.to_owned(),
-                config.provider_base_url(p).map(str::to_owned),
-            )
-        };
         let guard = self.state.read();
         let indexes: Vec<&SourceIndex> = specs
             .iter()
@@ -489,26 +572,27 @@ impl PricingService {
     /// 2. 即使该模型已从配置中移除或重命名，仍拆出 `provider/model` 通过在线目录自动匹配。
     pub fn resolve_usage_selector(
         &self,
-        config: &ResolvedConfig,
+        config: &impl PricingConfigView,
         selector: &str,
     ) -> Option<ModelPricing> {
         if moc_shared::model::decision_usage_model(selector).is_some() {
             return None;
         }
-        let actual = crate::config::model::request_selector(selector);
+        let pricing_cfg = config.pricing();
+        let actual = request_selector(selector);
         // 1. 先尝试解析当前生效配置里的模型（手动定价与精确 base_url 线索最准确）
-        if let Ok(resolved) = config.resolve_model(actual) {
+        if let Some(resolved) = config.resolve_model_hint(actual) {
             let (pricing, _) = self.resolve_effective(
-                &config.pricing,
+                pricing_cfg,
                 resolved.pricing,
                 &resolved.provider_id,
                 &resolved.model_id,
-                Some(&resolved.llm.base_url),
+                Some(&resolved.base_url),
             );
             return pricing;
         }
         // 2. 配置中找不到了（模型被删或改名）：按选择器拆出 provider 与模型 ID 走在线自动匹配
-        if !config.pricing.auto {
+        if !pricing_cfg.auto {
             return None;
         }
         let stripped = strip_builtin_thinking_level(actual);
@@ -517,13 +601,14 @@ impl PricingService {
             _ => ("", stripped),
         };
         let base_url = config.provider_base_url(provider_id);
-        self.match_online(&config.pricing, provider_id, model_id, base_url)
+        self.match_online(pricing_cfg, provider_id, model_id, base_url)
             .map(|m| m.pricing)
     }
 
     /// 构建前端与命令展示用的定价同步状态快照。
-    pub fn status(&self, config: &ResolvedConfig) -> PricingCatalogStatus {
-        let specs = resolve_sources(&config.pricing);
+    pub fn status(&self, config: &impl PricingConfigView) -> PricingCatalogStatus {
+        let pricing_cfg = config.pricing();
+        let specs = resolve_sources(pricing_cfg);
         let guard = self.state.read();
 
         let mut sources = Vec::with_capacity(specs.len());
@@ -566,18 +651,18 @@ impl PricingService {
         }
         drop(guard);
 
-        let models = config.available_models();
+        let models = config.configured_models();
         let configured_models = models.len();
         let mut matched_models = 0usize;
         let mut unpriced = Vec::new();
         for model in &models {
             let priced = self
                 .resolve_effective(
-                    &config.pricing,
+                    pricing_cfg,
                     model.pricing,
                     &model.provider_id,
                     &model.model_id,
-                    Some(&model.llm.base_url),
+                    Some(&model.base_url),
                 )
                 .0
                 .is_some();
@@ -588,7 +673,7 @@ impl PricingService {
                     model.id.clone(),
                     model.provider_id.clone(),
                     model.model_id.clone(),
-                    model.llm.base_url.clone(),
+                    model.base_url.clone(),
                 ));
             }
         }
@@ -620,12 +705,11 @@ impl PricingService {
                 .collect()
         };
 
-        let next_refresh_at_ms = if config.pricing.auto
-            && config.pricing.refresh_interval_hours > 0
+        let next_refresh_at_ms = if pricing_cfg.auto
+            && pricing_cfg.refresh_interval_hours > 0
             && !specs.is_empty()
         {
-            let interval_ms = config
-                .pricing
+            let interval_ms = pricing_cfg
                 .refresh_interval_hours
                 .saturating_mul(3_600_000);
             if any_unchecked {
@@ -638,8 +722,8 @@ impl PricingService {
         };
 
         PricingCatalogStatus {
-            auto: config.pricing.auto,
-            refresh_interval_hours: config.pricing.refresh_interval_hours,
+            auto: pricing_cfg.auto,
+            refresh_interval_hours: pricing_cfg.refresh_interval_hours,
             refreshing: self.refreshing.load(Ordering::Acquire),
             total_models,
             matched_models,
@@ -647,7 +731,7 @@ impl PricingService {
             last_updated_at_ms,
             next_refresh_at_ms,
             sources,
-            aliases: config.pricing.aliases.clone(),
+            aliases: pricing_cfg.aliases.clone(),
             unpriced_models,
         }
     }
@@ -655,17 +739,17 @@ impl PricingService {
     /// 手动立即刷新全部（或指定单个）已配置在线价格源。
     pub async fn refresh_manual(
         &self,
-        config: &ResolvedConfig,
+        config: &impl PricingConfigView,
         only_source: Option<&str>,
-    ) -> Result<PricingCatalogStatus, CoreError> {
-        let specs = resolve_sources(&config.pricing);
+    ) -> Result<PricingCatalogStatus, PricingError> {
+        let specs = resolve_sources(config.pricing());
         let targets: Vec<PricingSourceSpec> = if let Some(filter) = only_source {
             let wanted = PricingSourceSpec::parse(filter)
                 .map(|s| s.id)
                 .unwrap_or_else(|_| filter.trim().to_owned());
             let found: Vec<_> = specs.into_iter().filter(|s| s.id == wanted).collect();
             if found.is_empty() {
-                return Err(CoreError::Config(
+                return Err(PricingError::Config(
                     t!("core.pricing.source_not_found", source = filter).into_owned(),
                 ));
             }
@@ -679,7 +763,7 @@ impl PricingService {
         let _guard = self.refresh_lock.lock().await;
         self.refreshing.store(true, Ordering::Release);
         let _ = self
-            .run_fetch_batch(&targets, &config.network.pricing)
+            .run_fetch_batch(&targets, config.pricing_route())
             .await;
         self.refreshing.store(false, Ordering::Release);
         Ok(self.status(config))
@@ -687,18 +771,21 @@ impl PricingService {
 
     /// 供后台定时任务调用：仅刷新到期（缺失或超过 `refresh_interval_hours`）且不在失败冷却期的源。
     /// 若本次无任何源需要请求，返回 `None`（不发网络请求、不广播）。
-    pub async fn refresh_if_due(&self, config: &ResolvedConfig) -> Option<PricingCatalogStatus> {
-        if !config.pricing.auto || config.pricing.refresh_interval_hours == 0 {
+    pub async fn refresh_if_due(
+        &self,
+        config: &impl PricingConfigView,
+    ) -> Option<PricingCatalogStatus> {
+        let pricing_cfg = config.pricing();
+        if !pricing_cfg.auto || pricing_cfg.refresh_interval_hours == 0 {
             return None;
         }
-        let specs = resolve_sources(&config.pricing);
+        let specs = resolve_sources(pricing_cfg);
         if specs.is_empty() {
             return None;
         }
         let _guard = self.refresh_lock.lock().await;
         let now = now_ms();
-        let interval_ms = config
-            .pricing
+        let interval_ms = pricing_cfg
             .refresh_interval_hours
             .saturating_mul(3_600_000);
         let due: Vec<PricingSourceSpec> = {
@@ -729,7 +816,7 @@ impl PricingService {
             return None;
         }
         self.refreshing.store(true, Ordering::Release);
-        let _ = self.run_fetch_batch(&due, &config.network.pricing).await;
+        let _ = self.run_fetch_batch(&due, config.pricing_route()).await;
         self.refreshing.store(false, Ordering::Release);
         Some(self.status(config))
     }
@@ -902,13 +989,13 @@ fn empty_runtime(spec: &PricingSourceSpec) -> CachedSourceRuntime {
 }
 
 fn build_http_client(route: &moc_network::Route) -> Result<reqwest::Client, String> {
-    moc_llm::ensure_tls_provider();
+    let _ = rustls::crypto::ring::default_provider().install_default();
     route
         .client_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent(format!("moc/{}", crate::version()))
+        .user_agent(format!("moc/{}", moc_shared::version()))
         .build()
         .map_err(|e| t!("core.pricing.fetch_failed", error = e).into_owned())
 }
@@ -1049,7 +1136,7 @@ fn save_cache_to_disk(path: &Path, cache: &PersistedCache) {
     let Ok(bytes) = serde_json::to_vec(cache) else {
         return;
     };
-    let temp = parent.join(format!(".pricing-cache-{}.tmp", crate::ids::entry_id()));
+    let temp = parent.join(format!(".pricing-cache-{}.tmp", moc_shared::entry_id()));
     let write_res = (|| -> std::io::Result<()> {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
@@ -1069,7 +1156,7 @@ fn save_cache_to_disk(path: &Path, cache: &PersistedCache) {
 }
 
 /// 从已移除模型的历史 selector 尾部剥离内置思考等级（保留 `:free`、`:32b` 等模型名后缀）。
-pub(crate) fn strip_builtin_thinking_level(selector: &str) -> &str {
+pub fn strip_builtin_thinking_level(selector: &str) -> &str {
     let Some((base, level)) = selector.rsplit_once(':') else {
         return selector;
     };

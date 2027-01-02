@@ -13,16 +13,19 @@ moc-workspace-hack.workspace = true
 moc-bash-guard.workspace = true
 moc-browser = { path = "../moc-browser" }
 moc-chart.workspace = true
+moc-hashline.workspace = true
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
 moc-mcp = { path = "../moc-mcp" }
 moc-network.workspace = true
 moc-plugin = { path = "../moc-plugin" }
+moc-pricing.workspace = true
 moc-protocol = { path = "../moc-protocol" }
 moc-ptc-protocol = { path = "../moc-ptc-protocol" }
 moc-shared.workspace = true
 moc-tok.workspace = true
 moc-web-host.workspace = true
+moc-webfetch.workspace = true
 anyhow.workspace = true
 bytes.workspace = true
 chrono.workspace = true
@@ -57,9 +60,6 @@ tracing.workspace = true
 uuid.workspace = true
 reqwest.workspace = true
 trash.workspace = true
-htmd.workspace = true
-encoding_rs.workspace = true
-roxmltree.workspace = true
 flate2.workspace = true
 zstd.workspace = true
 aho-corasick = "1"

@@ -852,7 +852,7 @@ async fn write_cache(path: PathBuf, json: String) {
     // 会话级 rustdoc 副本可能很大。复用单份解压上限作为整个目录的预算。
     let _ = moc_shared::task::spawn_blocking(move || -> std::io::Result<()> {
         let directory = path.parent().expect("rustdoc 缓存有父目录");
-        let cache = crate::cache::CacheDir::lock(directory)?;
+        let cache = moc_shared::cache::CacheDir::lock(directory)?;
         cache.retain_newest(MAX_RUSTDOC_FILES - 1, MAX_RUSTDOC_BYTES - bytes, |name| {
             name.ends_with(".json")
                 && name.contains('-')

@@ -1,4 +1,4 @@
-//! web_fetch 工具：本地网页抓取（实现见 [`crate::webfetch`]）。
+//! web_fetch 工具：本地网页抓取（实现见 [`moc_webfetch`]）。
 
 use std::collections::HashSet;
 
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, schema};
 use crate::config::ResolvedWebFetch;
-use crate::webfetch::ExtractRequest;
+use moc_webfetch::{ExtractRequest, WebFetchConfig};
 
 const MAX_URLS: usize = 20;
 
@@ -86,22 +86,33 @@ impl Tool for WebFetchTool {
                 urls,
                 refresh: args.refresh,
             };
-            let mut response = crate::webfetch::extract_urls(
-                &ctx.config.web_fetch,
-                &ctx.core.config(),
+            let current = ctx.core.config();
+            let client = current
+                .fetch_pool
+                .get_or_init(|| moc_webfetch::build_client(&current.network.web_fetch))
+                .clone();
+            let fetch_config = WebFetchConfig {
+                timeout_secs: ctx.config.web_fetch.timeout_secs,
+                max_bytes: ctx.config.web_fetch.max_bytes,
+                max_chars: ctx.config.web_fetch.max_chars,
+            };
+            let mut response = moc_webfetch::extract_urls(
+                &fetch_config,
+                client,
                 &request,
                 &ctx.cancel,
                 &ctx.paths.sidecar,
             )
             .await
-            .map_err(crate::webfetch::WebFetchError::into_tool_error)?;
-            crate::webfetch::view::mark_seen(&ctx.paths.sidecar, &mut response, query.as_deref())
+            .map_err(|error| ToolError::new(error.code, error.message))?;
+            moc_webfetch::view::mark_seen(&ctx.paths.sidecar, &mut response, query.as_deref())
                 .await
                 .map_err(|error| ToolError::new("E_ARTIFACT", error.to_string()))?;
-            let text = crate::webfetch::view::render(
+            let text = moc_webfetch::view::render(
                 &response,
                 query.as_deref(),
                 ctx.config.web_fetch.max_chars,
+                crate::compact::estimate_tokens,
             );
             let content = if let [page] = response.results.as_slice() {
                 let resource = ctx

@@ -225,7 +225,7 @@ async fn switching_to_yolo_cancels_pending_approval_without_running_the_command(
     let h = Harness::with_ask_support(
         &upstream.uri(),
         "openai_chat",
-        "[tools.bash]\ndeny_patterns=['guard_probe']",
+        "[sandbox]\ndefault_mode='full'\n[tools.bash]\ndeny_patterns=['guard_probe']",
     )
     .await;
     mount_tool_rounds(
