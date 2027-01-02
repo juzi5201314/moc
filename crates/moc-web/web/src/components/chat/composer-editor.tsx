@@ -53,7 +53,7 @@ export type ComposerEditorHandle = {
   commandChipElement: () => HTMLElement | null;
 };
 
-type Props = {
+export type ComposerEditorProps = {
   /** 切换会话或提问草稿时重建 EditorState 以隔离撤销栈，同时复用底层 EditorView DOM 实例。 */
   draftKey?: string;
   value: string;
@@ -75,8 +75,8 @@ type Props = {
   onBlur?: () => void;
   /** 点击可交互胶囊（如带非自然语言参数的命令胶囊）时触发。 */
   onChipClick?: (chip: EditorChip, element: HTMLElement) => void;
-  /** 返回 true 表示已处理，编辑器不再按默认键位响应。 */
-  onKeyDown: (event: KeyboardEvent, view: EditorView) => boolean;
+  /** 返回 true 表示已处理，编辑器不再按默认键位响应。回退 textarea 阶段 view 为 null。 */
+  onKeyDown: (event: KeyboardEvent, view: EditorView | null) => boolean;
   onPaste: (event: ClipboardEvent, view: EditorView) => boolean;
   onCopy: (event: ClipboardEvent, view: EditorView, cut: boolean) => boolean;
   ref?: Ref<ComposerEditorHandle>;
@@ -355,7 +355,7 @@ export function ComposerEditor({
   onPaste,
   onCopy,
   ref,
-}: Props) {
+}: ComposerEditorProps) {
   const t = useT();
   const mobile = useMobile();
   const [overflowing, setOverflowing] = useState(false);

@@ -49,7 +49,7 @@ import {
   useStickToBottomContext,
 } from "@/components/ai-elements/conversation";
 import { MessageResponse } from "@/components/ai-elements/message";
-import { WIDGET_INTERACTIVE_GROW_EVENT } from "@/components/ai-elements/widget-card";
+import { WIDGET_INTERACTIVE_GROW_EVENT } from "@/components/ai-elements/widget-events";
 import {
   ActivityGroup,
   childCount,

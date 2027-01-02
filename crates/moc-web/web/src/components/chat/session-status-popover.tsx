@@ -1,9 +1,8 @@
 // 会话状态单浮层（原地钻取）：`xx tps` 触发器 → 总览 → Usage / MCP / Skills（及 /agents）二级视图。
 
 import { ChevronDownIcon, ChevronRightIcon, Loader2Icon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { AnimatedHeight, DrillView, useFrozenValue } from "@/components/common/motion";
-import { AgentsTab, UsageTab } from "@/components/panels/inspector-tabs";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useT } from "@/lib/i18n";
@@ -21,6 +20,13 @@ import { SkillsPanel } from "./skills-popover";
 import { McpPanel, type McpStatusModel, useMcpStatus } from "./status-popovers";
 
 type PopoverKind = "session" | "usage" | "mcp" | "skills" | "agents";
+
+const LazyAgentsTab = lazy(() =>
+  import("@/components/panels/inspector-tabs").then((module) => ({ default: module.AgentsTab })),
+);
+const LazyUsageTab = lazy(() =>
+  import("@/components/panels/inspector-tabs").then((module) => ({ default: module.UsageTab })),
+);
 
 export function SessionStatusPopover({
   sessionId,
@@ -186,7 +192,9 @@ function SessionStatusBody({
   if (kind === "usage") {
     return (
       <div className="max-h-[min(70vh,var(--radix-popover-content-available-height))] overflow-y-auto">
-        <UsageTab sessionId={sessionId} usage={usage} onBack={() => onNavigate("session")} />
+        <Suspense fallback={null}>
+          <LazyUsageTab sessionId={sessionId} usage={usage} onBack={() => onNavigate("session")} />
+        </Suspense>
       </div>
     );
   }
@@ -215,7 +223,13 @@ function SessionStatusBody({
   if (kind === "agents") {
     return (
       <div className="max-h-[min(70vh,var(--radix-popover-content-available-height))] overflow-y-auto">
-        <AgentsTab key={sessionId} sessionId={sessionId} onBack={() => onNavigate("session")} />
+        <Suspense fallback={null}>
+          <LazyAgentsTab
+            key={sessionId}
+            sessionId={sessionId}
+            onBack={() => onNavigate("session")}
+          />
+        </Suspense>
       </div>
     );
   }

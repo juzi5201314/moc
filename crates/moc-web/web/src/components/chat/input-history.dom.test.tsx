@@ -93,8 +93,9 @@ afterEach(() => {
   useTranscript.setState({ bySession: {}, asks: {} });
 });
 
-function mount() {
+async function mount() {
   const view = render(<ComposerBar sessionId={id} />, { wrapper: TooltipProvider });
+  await waitFor(() => expect(view.container.querySelector(".cm-content")).not.toBeNull());
   const content = () => view.container.querySelector(".cm-content") as HTMLElement;
   const editor = () => EditorView.findFromDOM(content()) as EditorView;
   const key = (key: string, modifiers: KeyboardEventInit = {}) =>
@@ -148,7 +149,7 @@ it.each([
     view.activeOperationKind = kind;
     if (kind === "prompt") view.compactingId = "compact1";
   });
-  const { key, set } = mount();
+  const { key, set } = await mount();
   set("压缩后发送");
   key("Enter", { ctrlKey: queueOnEnter });
   await waitFor(() => expect(useComposer.getState().pending[id]?.[0]?.text).toBe("压缩后发送"));
@@ -167,7 +168,7 @@ it.each([
 
 it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文件，不把附件带进历史", async () => {
   setupQueue();
-  const { key, text, select, set, editor } = mount();
+  const { key, text, select, set, editor } = await mount();
   const draft = {
     text: `解释 #a.txt ${pasteToken("x")}`,
     pastes: [createPaste("x", "段落 #a.txt")],
@@ -209,9 +210,9 @@ it("提交、排队与连续翻阅，回到底部恢复光标、粘贴块和文�
   expect(actions.sendPrompt).toHaveBeenCalledOnce();
 });
 
-it("多行编辑、选区、修饰键和输入法不触发翻阅，编辑召回文本后退出历史", () => {
+it("多行编辑、选区、修饰键和输入法不触发翻阅，编辑召回文本后退出历史", async () => {
   recordInputHistory("workspace", session.cwd, "上一条");
-  const { key, text, select, set, editor } = mount();
+  const { key, text, select, set, editor } = await mount();
   set("第一行\n第二行");
   select(5);
   key("ArrowUp");
@@ -233,9 +234,9 @@ it("多行编辑、选区、修饰键和输入法不触发翻阅，编辑召回�
   expect(text()).toBe("上一条已编辑");
 });
 
-it("补全优先，召回的命令不重开菜单；旁路问答不写入历史", () => {
+it("补全优先，召回的命令不重开菜单；旁路问答不写入历史", async () => {
   vi.spyOn(useBtw.getState(), "ask").mockReturnValue(true);
-  const { key, text, set } = mount();
+  const { key, text, set } = await mount();
   set("!pwd");
   key("Enter");
   expect(actions.runBash).toHaveBeenCalledWith(id, "pwd", false);
@@ -253,10 +254,10 @@ it("补全优先，召回的命令不重开菜单；旁路问答不写入历史"
   expect(text()).toBe("!pwd");
 });
 
-it("切换到欢迎页、工作目录或关闭历史时恢复各自草稿，关闭期间的输入不记录", () => {
+it("切换到欢迎页、工作目录或关闭历史时恢复各自草稿，关闭期间的输入不记录", async () => {
   recordInputHistory("workspace", session.cwd, "A");
   recordInputHistory("workspace", "/else", "B");
-  const { view, key, text, set } = mount();
+  const { view, key, text, set } = await mount();
   set("草稿");
   key("ArrowUp");
   expect(text()).toBe("A");
@@ -280,9 +281,9 @@ it("切换到欢迎页、工作目录或关闭历史时恢复各自草稿，关�
   expect(text()).toBe("B");
 });
 
-it("清空时恢复草稿，撤销不复活正在浏览的历史", () => {
+it("清空时恢复草稿，撤销不复活正在浏览的历史", async () => {
   recordInputHistory("workspace", session.cwd, "B");
-  const { editor, key, text } = mount();
+  const { editor, key, text } = await mount();
   key("ArrowUp");
   expect(text()).toBe("B");
   act(() => {

@@ -62,12 +62,14 @@ import { cn } from "@/lib/utils";
 import { StreamingSvg } from "./diagram-preview";
 import { MermaidBlock } from "./mermaid-block";
 import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure";
-import { WidgetCard } from "./widget-card";
 import { splitMessageParts } from "./widget-fence";
 
-// 矢量画板按需懒加载，避免 Excalidraw 与 elkjs 编译渲染引擎进入首屏主包。
+// 矢量画板与交互组件均按需懒加载，避免 Excalidraw / elkjs 与 widget 沙盒运行时进入首屏主包。
 const LazySketchCard = lazy(() =>
   import("./sketch-card").then((module) => ({ default: module.SketchCard })),
+);
+const LazyWidgetCard = lazy(() =>
+  import("./widget-card").then((module) => ({ default: module.WidgetCard })),
 );
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
@@ -654,19 +656,20 @@ export const MessageResponse = memo(
               />
             </Suspense>
           ) : (
-            <WidgetCard
-              key={`widget-${part.index}`}
-              position={readingId ? {message: readingId, fence:part.index+1} : undefined}
-              code={part.code}
-              title={part.title}
-              height={part.height}
-              src={part.src}
-              srcError={part.srcError}
-              chrome={part.chrome}
-              tailwind={part.tailwind}
-              complete={part.complete}
-              sessionId={sessionId}
-            />
+            <Suspense key={`widget-${part.index}`} fallback={null}>
+              <LazyWidgetCard
+                position={readingId ? { message: readingId, fence: part.index + 1 } : undefined}
+                code={part.code}
+                title={part.title}
+                height={part.height}
+                src={part.src}
+                srcError={part.srcError}
+                chrome={part.chrome}
+                tailwind={part.tailwind}
+                complete={part.complete}
+                sessionId={sessionId}
+              />
+            </Suspense>
           ),
         )}
       </div>

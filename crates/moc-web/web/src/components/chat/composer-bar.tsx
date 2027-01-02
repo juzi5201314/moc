@@ -28,7 +28,9 @@ import {
 import { nanoid } from "nanoid";
 import {
   type DragEvent,
+  lazy,
   memo,
+  Suspense,
   useEffect,
   useId,
   useLayoutEffect,
@@ -175,16 +177,11 @@ import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
-import { AskTray } from "./ask-panel";
 import { BoostAbandon, boostLabel } from "./boost-controls";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
-import {
-  ComposerEditor,
-  type ComposerEditorHandle,
-  type EditorChip,
-  handleInputHistory,
-} from "./composer-editor";
+import type { ComposerEditorHandle, EditorChip } from "./composer-editor";
+import { handleInputHistory, LazyComposerEditor } from "./composer-editor-lazy";
 import { COMPOSER_ACTIONS, COMPOSER_TOOLBAR, ComposerDock } from "./composer-layout";
 import {
   ComposerStatus,
@@ -202,6 +199,10 @@ import { ModelPicker, PickerPanel } from "./model-select-popover";
 
 import { PastePreviews } from "./paste-previews";
 import { useDictation } from "./use-dictation";
+
+const LazyAskTray = lazy(() =>
+  import("./ask-panel").then((module) => ({ default: module.AskTray })),
+);
 
 const EMPTY_PASTES: TextPaste[] = [];
 const EMPTY_PENDING: PendingItem[] = [];
@@ -2173,13 +2174,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   // ---------- 键盘 ----------
 
   /** 编辑器按键：返回 true 表示已处理。输入法组字期间编辑器不会调用这里。 */
-  const onKeyDown = (event: KeyboardEvent, view: EditorView): boolean => {
+  const onKeyDown = (event: KeyboardEvent, view: EditorView | null): boolean => {
     const handled = () => {
       event.preventDefault();
       return true;
     };
     // 先处理换行，避免触屏回车选中补全、执行命令或提交 Ask 回答。
     if (event.key === "Enter" && (touch || event.shiftKey || event.altKey)) {
+      if (!view) return false;
       view.dispatch(view.state.replaceSelection("\n"), {
         userEvent: "input",
         scrollIntoView: true,
@@ -2573,26 +2575,28 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             )}
           </FoldPanel>
           {activeAsk && (
-            <AskTray
-              request={activeAsk}
-              expanded={askExpanded}
-              submitting={askState.submitting}
-              currentIndex={askIndex}
-              answeredCount={askAnsweredCount}
-              selectedByQuestion={askState.selected}
-              highlightByQuestion={askState.highlight}
-              drafts={allDrafts}
-              queueCount={asks.length}
-              onSelectIndex={(index) => useAsk.getState().setIndex(activeAsk.request_id, index)}
-              onHighlight={(questionId, optionIndex) =>
-                useAsk.getState().setHighlight(activeAsk.request_id, questionId, optionIndex)
-              }
-              onPickOption={pickAskOption}
-              onToggleExpanded={() =>
-                useAsk.getState().setParked(activeAsk.request_id, askExpanded)
-              }
-              onSkip={skipAsk}
-            />
+            <Suspense fallback={null}>
+              <LazyAskTray
+                request={activeAsk}
+                expanded={askExpanded}
+                submitting={askState.submitting}
+                currentIndex={askIndex}
+                answeredCount={askAnsweredCount}
+                selectedByQuestion={askState.selected}
+                highlightByQuestion={askState.highlight}
+                drafts={allDrafts}
+                queueCount={asks.length}
+                onSelectIndex={(index) => useAsk.getState().setIndex(activeAsk.request_id, index)}
+                onHighlight={(questionId, optionIndex) =>
+                  useAsk.getState().setHighlight(activeAsk.request_id, questionId, optionIndex)
+                }
+                onPickOption={pickAskOption}
+                onToggleExpanded={() =>
+                  useAsk.getState().setParked(activeAsk.request_id, askExpanded)
+                }
+                onSkip={skipAsk}
+              />
+            </Suspense>
           )}
 
           <Popover
@@ -2715,7 +2719,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 )}
                 <div ref={editorBoxRef}>
                   {/* 切换草稿时复用 CodeMirror 视图并重建 EditorState，隔离撤销栈且避免整实例销毁重建。 */}
-                  <ComposerEditor
+                  <LazyComposerEditor
                     draftKey={draftKey}
                     ref={editorRef}
                     value={text}

@@ -1,6 +1,6 @@
 import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -82,11 +82,14 @@ it("非安全上下文或缺少识别 API 时不占用工具栏，支持 WebKit 
   expect(Recognition.latest.abort).toHaveBeenCalledOnce();
 });
 
-it("中间结果只预览；按光标插入定稿，停止时接收末句且可撤销", () => {
+it("中间结果只预览；按光标插入定稿，停止时接收末句且可撤销", async () => {
   useComposer.getState().setText(draft, "前后");
   const view = render(composer());
-  const editor = EditorView.findFromDOM(view.getByRole("textbox"));
-  if (!editor) throw new Error("编辑器未挂载");
+  const editor = await waitFor(() => {
+    const found = EditorView.findFromDOM(view.getByRole("textbox"));
+    if (!found) throw new Error("编辑器未挂载");
+    return found;
+  });
   act(() => editor.dispatch({ selection: { anchor: 1 } }));
   fireEvent.click(view.getByLabelText("Dictate"));
   const mic = Recognition.latest;
@@ -201,6 +204,9 @@ it("取消听写保留定稿，旧的停顿计时不会停止下一次听写", (
 it("拒绝权限后可重试，切换草稿时中止听写并丢弃迟到的结果", async () => {
   const error = vi.spyOn(toast, "error").mockReturnValue(1);
   const view = render(composer());
+  await waitFor(() => {
+    expect(EditorView.findFromDOM(view.getByRole("textbox"))).not.toBeNull();
+  });
   fireEvent.click(view.getByLabelText("Dictate"));
   act(() => Recognition.latest.onerror?.({ error: "not-allowed" }));
   expect(error).toHaveBeenCalledOnce();

@@ -2,7 +2,6 @@ import { Loader2Icon } from "lucide-react";
 import { domAnimation, LazyMotion, MotionConfig } from "motion/react";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { BrowserWaitingBar } from "@/components/chat/browser-waiting-bar";
-import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
@@ -10,12 +9,9 @@ import { WorktreeBanner } from "@/components/chat/worktree-banner";
 import { ChunkErrorBoundary } from "@/components/common/chunk-error-boundary";
 import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
-import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
-import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
 import { ShellCheckDialog } from "@/components/dialogs/shell-check-dialog";
 import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
-import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { RemoteNotice } from "@/components/remote-notice";
 import { settingsDialog } from "@/components/settings/settings-entry";
 import { SettingsContent, SettingsFrame } from "@/components/settings/settings-loading";
@@ -46,6 +42,22 @@ import "@/store/composer-persist";
 import "@/store/connection";
 import "@/store/dispatch";
 
+const ChatThread = lazy(() =>
+  import("@/components/chat/chat-thread").then((m) => ({ default: m.ChatThread })),
+);
+const SubagentComposer = lazy(() =>
+  import("@/components/panels/subagent-composer").then((m) => ({ default: m.SubagentComposer })),
+);
+const DeleteSessionDialog = lazy(() =>
+  import("@/components/dialogs/delete-session-dialog").then((m) => ({
+    default: m.DeleteSessionDialog,
+  })),
+);
+const DeleteWorkspaceDialog = lazy(() =>
+  import("@/components/dialogs/delete-workspace-dialog").then((m) => ({
+    default: m.DeleteWorkspaceDialog,
+  })),
+);
 const InspectorPanel = lazy(() =>
   import("@/components/panels/inspector-panel").then((m) => ({ default: m.InspectorPanel })),
 );
@@ -161,6 +173,8 @@ export function App() {
   const monitorOpen = useUi((state) => state.monitor);
   const worktreesOpen = useUi((state) => state.worktrees.open);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
+  const confirmDeleteOpen = useUi((state) => state.confirmDelete !== null);
+  const confirmDeleteWorkspaceOpen = useUi((state) => state.confirmDeleteWorkspace !== null);
   const settingsOpen = useUi((state) => state.settings.open);
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
@@ -344,7 +358,9 @@ export function App() {
                       <ChatOutlineProvider>
                         <SubagentFocusHeader rootSessionId={stageSessionId} stack={focusedStack} />
                         {focusedReady ? (
-                          <ChatThread sessionId={focusedAgentId} />
+                          <Suspense fallback={<InspectorLoadingFallback />}>
+                            <ChatThread sessionId={focusedAgentId} />
+                          </Suspense>
                         ) : (
                           <div className="flex flex-1 items-center justify-center">
                             {showFocusedSpinner && (
@@ -353,12 +369,14 @@ export function App() {
                           </div>
                         )}
                       </ChatOutlineProvider>
-                      <SubagentComposer
-                        parentSessionId={focusedParentId}
-                        agentId={focusedAgentId}
-                        variant="full"
-                        onEscapeEmpty={() => popSubagentFocus(stageSessionId)}
-                      />
+                      <Suspense fallback={null}>
+                        <SubagentComposer
+                          parentSessionId={focusedParentId}
+                          agentId={focusedAgentId}
+                          variant="full"
+                          onEscapeEmpty={() => popSubagentFocus(stageSessionId)}
+                        />
+                      </Suspense>
                     </div>
                   ) : stage === "welcome" ? (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
@@ -386,7 +404,9 @@ export function App() {
                           <WorktreeBanner sessionId={stageSessionId} />
                           <WorktreeNotice sessionId={stageSessionId} />
                         </div>
-                        <ChatThread sessionId={stageSessionId} />
+                        <Suspense fallback={<InspectorLoadingFallback />}>
+                          <ChatThread sessionId={stageSessionId} />
+                        </Suspense>
                       </ChatOutlineProvider>
                       <BrowserWaitingBar sessionId={stageSessionId} />
                       <ComposerBar sessionId={stageSessionId} />
@@ -430,8 +450,18 @@ export function App() {
                 <QuickOpenDialog sessionId={sessionId} />
               </LazyModal>
               <FileCloseConfirm sessionId={sessionId} />
-              <DeleteSessionDialog />
-              <DeleteWorkspaceDialog />
+              <LazyModal
+                active={confirmDeleteOpen}
+                onDismiss={() => useUi.getState().set({ confirmDelete: null })}
+              >
+                <DeleteSessionDialog />
+              </LazyModal>
+              <LazyModal
+                active={confirmDeleteWorkspaceOpen}
+                onDismiss={() => useUi.getState().set({ confirmDeleteWorkspace: null })}
+              >
+                <DeleteWorkspaceDialog />
+              </LazyModal>
               <LazyModal
                 active={toolsSession !== null}
                 onDismiss={() => useUi.getState().set({ toolsSession: null })}

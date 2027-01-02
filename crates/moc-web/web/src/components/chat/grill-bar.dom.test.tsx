@@ -127,7 +127,12 @@ it("欢迎页从 /plan 胶囊出现起即可选档，移除胶囊不进入 Plan�
   edit("/plan ");
   fireEvent.click(view.getByLabelText(levelName("off")));
   fireEvent.click(view.getByText(t("grill.level.deep")));
-  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Enter" });
+  const editor = await waitFor(() => {
+    const node = view.container.querySelector(".cm-content");
+    expect(node).not.toBeNull();
+    return node as HTMLElement;
+  });
+  fireEvent.keyDown(editor, { key: "Enter" });
   expect(useSessions.getState().draftSession).toMatchObject({ plan: true, grill: "deep" });
   expect(view.getByLabelText(levelName("deep"))).toBeTruthy();
   fireEvent.click(view.getByLabelText(levelName("deep")));
@@ -153,7 +158,12 @@ it("/plan 的预选档位随首条提示原子提交，清空输入后到首个 
   fireEvent.click(view.getByText(t("grill.level.deep")));
   act(() => useComposer.getState().setText(SESSION_ID, "/plan 设计接口"));
   expect(view.getByLabelText(levelName("deep"))).toBeTruthy();
-  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Enter" });
+  const editor = await waitFor(() => {
+    const node = view.container.querySelector(".cm-content");
+    expect(node).not.toBeNull();
+    return node as HTMLElement;
+  });
+  fireEvent.keyDown(editor, { key: "Enter" });
   await waitFor(() =>
     expect(call).toHaveBeenCalledWith(
       "session/prompt",

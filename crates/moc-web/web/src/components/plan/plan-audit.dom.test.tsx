@@ -133,7 +133,7 @@ it("审查模型区分继承、角色默认和手动选择", async ({ onTestFini
   ui.rerender(panel("test/other:medium"));
   expect(picker.textContent).toBe("other (inherit) · medium");
   fireEvent.click(picker);
-  expect(ui.getByRole("option", { name: "other (inherit) · medium" })).toBeTruthy();
+  expect(await ui.findByRole("option", { name: "other (inherit) · medium" })).toBeTruthy();
   fireEvent.click(ui.getByRole("option", { name: "auditor" }));
   expect(picker.textContent).toBe("auditor · high");
   call.mockResolvedValue({ reviews: [], reviewer_model: "test/reviewer:high" });

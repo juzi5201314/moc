@@ -133,12 +133,16 @@ function mockTouchInput() {
   }));
 }
 
-it("触屏回车在光标处换行，点击发送才提交完整的多行消息", () => {
+it("触屏回车在光标处换行，点击发送才提交完整的多行消息", async () => {
   mockTouchInput();
   const send = vi.spyOn(actions, "sendPrompt").mockResolvedValue(undefined);
   useComposer.getState().setText(SESSION_ID, "第一行第二行");
   const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
-  const input = view.container.querySelector(".cm-content") as HTMLElement;
+  const input = await waitFor(() => {
+    const node = view.container.querySelector(".cm-content");
+    expect(node).not.toBeNull();
+    return node as HTMLElement;
+  });
   const editor = EditorView.findFromDOM(input) as EditorView;
   act(() => editor.dispatch({ selection: { anchor: 3 } }));
   fireEvent.keyDown(input, { key: "Enter" });
@@ -153,27 +157,36 @@ it("触屏回车在光标处换行，点击发送才提交完整的多行消息"
   );
 });
 
-it("触屏回车不切换 Ask 题目，也不提交回答", () => {
+it("触屏回车不切换 Ask 题目，也不提交回答", async () => {
   mockTouchInput();
   const request = multiAsk();
   useTranscript.setState({ asks: { [SESSION_ID]: [request] } });
   const key = askDraftKey(request.request_id, "mode");
   useComposer.getState().setText(key, "补充说明");
   const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
-  const input = view.container.querySelector(".cm-content") as HTMLElement;
+  const input = await waitFor(() => {
+    const node = view.container.querySelector(".cm-content");
+    expect(node).not.toBeNull();
+    return node as HTMLElement;
+  });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(useComposer.getState().drafts[key].text).toContain("\n");
   expect(view.container.querySelector(".cm-content")).toBe(input);
 });
 
-it("Esc 不终止生成，有草稿时仍可用 Stop 定向停止当前操作", () => {
+it("Esc 不终止生成，有草稿时仍可用 Stop 定向停止当前操作", async () => {
   useTranscript.getState().mutate(SESSION_ID, (view) => {
     view.running = true;
     view.activeOperationId = "op-1";
   });
   const call = vi.spyOn(rpc, "call").mockResolvedValue({ cancelled: true });
   const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
-  fireEvent.keyDown(view.container.querySelector(".cm-content") as HTMLElement, { key: "Escape" });
+  const editor = await waitFor(() => {
+    const node = view.container.querySelector(".cm-content");
+    expect(node).not.toBeNull();
+    return node as HTMLElement;
+  });
+  fireEvent.keyDown(editor, { key: "Escape" });
   expect(call.mock.calls.some(([method]) => method === "session/cancel")).toBe(false);
   act(() => useComposer.getState().setText(SESSION_ID, "保留草稿"));
   fireEvent.click(view.getByRole("button", { name: "Stop" }));
@@ -206,6 +219,7 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
     </TooltipProvider>,
   );
   const editor = () => view.container.querySelector(".cm-content") as HTMLElement;
+  await waitFor(() => expect(editor()).toBeTruthy());
   fireEvent.keyDown(editor(), { key: "Enter", ctrlKey: !usePrefs.getState().queueOnEnter });
   expect(submit).toHaveBeenCalledWith(
     SESSION_ID,
@@ -217,6 +231,7 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
   expect(view.getByText("稍后发送")).toBeTruthy();
   act(() => useTranscript.setState({ asks: { [SESSION_ID]: [request] } }));
   await waitFor(() => expect(view.queryByText("稍后发送")).toBeNull());
+  await view.findByRole("button", { name: "Skip" }, { timeout: 5000 });
   act(() => editor().focus());
   fireEvent.keyDown(editor(), { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
   const key = askDraftKey(request.request_id, "mode");
