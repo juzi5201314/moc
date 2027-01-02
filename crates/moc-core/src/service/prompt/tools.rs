@@ -79,7 +79,7 @@ async fn run_step(
         .map(|share| std::sync::Arc::new(crate::tools::output::Delivery::new(share)));
     ctx.resume_wait.clone_from(&item.wait);
     let (outcome, protocol_fault) =
-        match execute_tool(&ctx.core, &ctx, call, item.wait.is_none()).await {
+        match Box::pin(execute_tool(&ctx.core, &ctx, call, item.wait.is_none())).await {
             Ok(outcome) => (outcome, None),
             Err(CoreError::Protocol(message)) => (
                 if ctx.started() {
@@ -584,7 +584,7 @@ async fn run_forwarded_suggestion(
             return Ok(outcome);
         }
     }
-    let execution = match authorize(ctx, call_id, name, &sub_args).await? {
+    let execution = match Box::pin(authorize(ctx, call_id, name, &sub_args)).await? {
         Authorization::Allowed(execution) => execution,
         denied => return Ok(denied_outcome(denied)),
     };
@@ -604,6 +604,7 @@ async fn run_forwarded_suggestion(
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
+    execution_ctx.authorized_paths = execution.authorized_paths;
     execution_ctx.tool_call_id = call_id.to_owned();
     if let Some(dispatch) = &ctx.replay_dispatch {
         dispatch.record_access(&execution_ctx, name, &sub_args);
@@ -875,6 +876,7 @@ async fn refresh_permission(ctx: &mut ToolCtx) -> Result<(), CoreError> {
     ctx.sandbox_grants = owner.sandbox_grants(&epoch);
     ctx.permission = epoch.mode;
     ctx.permission_epoch = epoch;
+    ctx.authorized_paths.clear();
     if let Some(boundary) = ctx.turbo.clone() {
         boundary.bind(ctx);
     }
@@ -1116,7 +1118,7 @@ async fn execute_tool(
     }
     loop {
         if let Some(mut outcome) =
-            run_authorized(&active, call, &args, tool.as_ref(), hooks).await?
+            Box::pin(run_authorized(&active, call, &args, tool.as_ref(), hooks)).await?
         {
             if let ToolControl::SuspendTurn {
                 wait: Some(ToolWait::Execute { arguments, .. }),
@@ -1297,7 +1299,7 @@ pub(crate) async fn run_authorized(
         .map_err(|error| {
             CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
         })?;
-    let execution = match authorize(ctx, &call.id, name, &args).await? {
+    let execution = match Box::pin(authorize(ctx, &call.id, name, &args)).await? {
         Authorization::Allowed(execution) => execution,
         Authorization::Interrupted
             if !ctx.cancel.is_cancelled() && ctx.permission_epoch.changed.is_cancelled() =>
@@ -1330,6 +1332,7 @@ pub(crate) async fn run_authorized(
     }
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
+    execution_ctx.authorized_paths = execution.authorized_paths;
     execution_ctx.tool_call_id = call.id.clone();
     if let Some(dispatch) = &ctx.replay_dispatch {
         dispatch.record_access(&execution_ctx, name, &args);
@@ -1426,6 +1429,7 @@ pub(crate) async fn execute_nested_tool(
     nested.nested = true;
     nested.delivery = None;
     nested.call_grants = crate::sandbox::SandboxGrants::default();
+    nested.authorized_paths.clear();
     // 一次性的 bash 升级只属于那次调用，不能泄漏给 PTC 嵌套工具。
     nested.approval = None;
     if !ctx.permission_epoch.mode.covers(ctx.permission) {
@@ -1516,6 +1520,7 @@ enum Authorization {
 struct AllowedExecution {
     permission: moc_protocol::SessionPermission,
     call_grants: crate::sandbox::SandboxGrants,
+    authorized_paths: Vec<crate::sandbox::AuthorizedPath>,
     policy: Option<std::sync::Arc<crate::service::permissions::LaunchPolicy>>,
 }
 
@@ -1532,6 +1537,7 @@ impl AllowedExecution {
         Self {
             permission: ctx.permission,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            authorized_paths: Vec::new(),
             policy: ctx.launch_policy(),
         }
     }

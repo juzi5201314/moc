@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use moc_protocol::SessionPermission;
 use tempfile::TempDir;
@@ -54,9 +54,7 @@ pub fn worker_ready() -> std::io::Result<()> {
 pub(crate) use moc_bash_guard::rules::{
     command_head_name, matches_argv_prefix, simple_command_tokens,
 };
-pub(crate) use moc_bash_guard::sandbox_paths::{
-    is_within, resolve_access_path, resolve_landing, within_root,
-};
+pub(crate) use moc_bash_guard::sandbox_paths::{is_within, resolve_access_path, resolve_landing};
 pub use rules::{AllowedCommandRule, AllowedDirRule};
 pub(crate) use scratch::SandboxScratch;
 
@@ -99,6 +97,23 @@ fn detect_uncached() -> SandboxSupport {
 pub(crate) enum Access {
     Read,
     Write,
+}
+
+/// 单次工具调用在 `authorize` 阶段已验证通过的路径记录；
+/// 仅绑定当前 `execution_ctx`，不写入会话授权且不跨调用或向子代理继承。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AuthorizedPath {
+    /// 授权阶段基于 `cwd` 拼接后的请求绝对路径。
+    pub requested: PathBuf,
+    /// 授权阶段通过 `resolve_access_path` 解析得到的规范化落点。
+    pub resolved: PathBuf,
+    pub access: Access,
+}
+
+impl AuthorizedPath {
+    pub(crate) fn matches(&self, path: &Path, access: Access) -> bool {
+        self.access == access && (self.requested == path || self.resolved == path)
+    }
 }
 
 /// 策略判定；`Ask` 由调用方按 `on_denied` 转成权限提示或拒绝。
@@ -150,6 +165,11 @@ impl SandboxGrants {
         let Some(path) = resolve_access_path(path) else {
             return;
         };
+        self.grant_resolved_path(path, access);
+    }
+
+    /// 记录一条已完成 `resolve_access_path` 解析的路径授权。
+    pub fn grant_resolved_path(&mut self, path: PathBuf, access: Access) {
         let paths = match access {
             Access::Read => &mut self.read_paths,
             Access::Write => &mut self.write_paths,
@@ -258,9 +278,16 @@ pub(crate) struct SandboxPolicy {
     pub turbo: bool,
     pub deny_read: Vec<PathBuf>,
     pub deny_write: Vec<PathBuf>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub grant_read: Vec<PathBuf>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub grant_write: Vec<PathBuf>,
     pub scratch: Option<Arc<SandboxScratch>>,
+    resolved_deny_read: Vec<PathBuf>,
+    resolved_deny_write: Vec<PathBuf>,
+    resolved_worktree_write: Vec<PathBuf>,
+    resolved_write_roots: Vec<PathBuf>,
+    resolved_read_roots: Vec<PathBuf>,
 }
 
 pub(crate) struct LaunchGuard<'a> {
@@ -342,6 +369,11 @@ impl SandboxPolicy {
             grant_read: Vec::new(),
             grant_write: Vec::new(),
             scratch: None,
+            resolved_deny_read: Vec::new(),
+            resolved_deny_write: Vec::new(),
+            resolved_worktree_write: Vec::new(),
+            resolved_write_roots: Vec::new(),
+            resolved_read_roots: Vec::new(),
         }
     }
 
@@ -353,6 +385,49 @@ impl SandboxPolicy {
         call: &SandboxGrants,
         scratch: Option<Arc<SandboxScratch>>,
     ) -> Self {
+        let extra_read = config.extra_read_paths.clone();
+        let extra_write = config.extra_write_paths.clone();
+        let deny_read = config.deny_read_paths.clone();
+        let deny_write = config.deny_write_paths.clone();
+        let grant_read = merge_paths(&session.read_paths, &call.read_paths);
+        let grant_write = merge_paths(&session.write_paths, &call.write_paths);
+
+        let resolved_workspace = resolve_root(&workspace);
+        let resolved_extra_read: Vec<PathBuf> = extra_read.iter().map(|p| resolve_root(p)).collect();
+        let resolved_extra_write: Vec<PathBuf> =
+            extra_write.iter().map(|p| resolve_root(p)).collect();
+        let resolved_deny_read: Vec<PathBuf> = deny_read.iter().map(|p| resolve_root(p)).collect();
+        let resolved_deny_write: Vec<PathBuf> =
+            deny_write.iter().map(|p| resolve_root(p)).collect();
+        let resolved_grant_read: Vec<PathBuf> =
+            grant_read.iter().map(|p| resolve_root(p)).collect();
+        let resolved_grant_write: Vec<PathBuf> =
+            grant_write.iter().map(|p| resolve_root(p)).collect();
+        let resolved_write_roots = {
+            let mut roots = Vec::with_capacity(
+                1 + resolved_extra_write.len() + resolved_grant_write.len(),
+            );
+            roots.push(resolved_workspace.clone());
+            roots.extend(resolved_extra_write.iter().cloned());
+            roots.extend(resolved_grant_write.iter().cloned());
+            roots
+        };
+
+        let resolved_read_roots = {
+            let mut roots = Vec::with_capacity(
+                1 + resolved_extra_read.len()
+                    + resolved_extra_write.len()
+                    + resolved_grant_read.len()
+                    + resolved_grant_write.len(),
+            );
+            roots.push(resolved_workspace);
+            roots.extend(resolved_extra_read);
+            roots.extend(resolved_extra_write);
+            roots.extend(resolved_grant_read);
+            roots.extend(resolved_grant_write);
+            roots
+        };
+
         Self {
             launch_policy: None,
             landlock: Default::default(),
@@ -380,21 +455,82 @@ impl SandboxPolicy {
                 .cloned()
                 .collect(),
             allowed_dirs: config.allowed_dirs.clone(),
-            extra_read: config.extra_read_paths.clone(),
-            extra_write: config.extra_write_paths.clone(),
+            extra_read,
+            extra_write,
             worktree_write: Vec::new(),
             turbo: false,
-            deny_read: config.deny_read_paths.clone(),
-            deny_write: config.deny_write_paths.clone(),
-            grant_read: merge_paths(&session.read_paths, &call.read_paths),
-            grant_write: merge_paths(&session.write_paths, &call.write_paths),
+            deny_read,
+            deny_write,
+            grant_read,
+            grant_write,
             scratch,
+            resolved_deny_read,
+            resolved_deny_write,
+            resolved_worktree_write: Vec::new(),
+            resolved_write_roots,
+            resolved_read_roots,
         }
+    }
+
+    /// 当调用方整体改写策略根列表（例如 Turbo 边界收紧）后，重建预规范化缓存。
+    pub(crate) fn rebuild_resolved_roots(&mut self) {
+        let resolved_workspace = resolve_root(&self.workspace);
+        let resolved_extra_read: Vec<PathBuf> =
+            self.extra_read.iter().map(|p| resolve_root(p)).collect();
+        let resolved_extra_write: Vec<PathBuf> =
+            self.extra_write.iter().map(|p| resolve_root(p)).collect();
+        let resolved_grant_read: Vec<PathBuf> =
+            self.grant_read.iter().map(|p| resolve_root(p)).collect();
+        let resolved_grant_write: Vec<PathBuf> =
+            self.grant_write.iter().map(|p| resolve_root(p)).collect();
+        self.resolved_deny_read = self.deny_read.iter().map(|p| resolve_root(p)).collect();
+        self.resolved_deny_write = self.deny_write.iter().map(|p| resolve_root(p)).collect();
+        self.resolved_worktree_write = self
+            .worktree_write
+            .iter()
+            .map(|p| resolve_root(p))
+            .collect();
+
+        let mut write_roots = Vec::with_capacity(
+            1 + resolved_extra_write.len()
+                + resolved_grant_write.len()
+                + self.resolved_worktree_write.len(),
+        );
+        write_roots.push(resolved_workspace.clone());
+        write_roots.extend(resolved_extra_write.iter().cloned());
+        write_roots.extend(resolved_grant_write.iter().cloned());
+        write_roots.extend(self.resolved_worktree_write.iter().cloned());
+        self.resolved_write_roots = write_roots;
+
+        let mut read_roots = Vec::with_capacity(
+            1 + resolved_extra_read.len()
+                + resolved_extra_write.len()
+                + resolved_grant_read.len()
+                + resolved_grant_write.len()
+                + self.resolved_worktree_write.len(),
+        );
+        read_roots.push(resolved_workspace);
+        read_roots.extend(resolved_extra_read);
+        read_roots.extend(resolved_extra_write);
+        read_roots.extend(resolved_grant_read);
+        read_roots.extend(resolved_grant_write);
+        read_roots.extend(self.resolved_worktree_write.iter().cloned());
+        self.resolved_read_roots = read_roots;
     }
 
     /// 自动追加 linked worktree 所需的外部可写挂载（主仓库 `.git` 与共享编译缓存目录）。
     pub(crate) fn add_worktree_write(&mut self, path: PathBuf) {
         if !self.worktree_write.contains(&path) {
+            let resolved = resolve_root(&path);
+            if !self.resolved_worktree_write.contains(&resolved) {
+                self.resolved_worktree_write.push(resolved.clone());
+            }
+            if !self.resolved_write_roots.contains(&resolved) {
+                self.resolved_write_roots.push(resolved.clone());
+            }
+            if !self.resolved_read_roots.contains(&resolved) {
+                self.resolved_read_roots.push(resolved);
+            }
             self.worktree_write.push(path);
         }
     }
@@ -411,14 +547,27 @@ impl SandboxPolicy {
     /// 显式拒读不因派生资源换了物理路径而失效；full 授权仍按原策略放行。
     pub(crate) fn denies_read(&self, path: &Path) -> bool {
         self.mode != SessionPermission::Full
-            && resolve_access_path(path)
-                .is_some_and(|path| self.deny_read.iter().any(|root| within_root(&path, root)))
+            && resolve_access_path(path).is_some_and(|path| {
+                self.resolved_deny_read
+                    .iter()
+                    .any(|root| is_within(&path, root))
+            })
     }
 
     pub(crate) fn inherit_read_denials(&mut self, source: &Path, derived: &Path) {
         if self.denies_read(source) && !self.deny_read.iter().any(|path| path == derived) {
             self.deny_read.push(derived.to_owned());
+            let resolved = resolve_root(derived);
+            if !self.resolved_deny_read.iter().any(|path| path == &resolved) {
+                self.resolved_deny_read.push(resolved);
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn set_deny_read(&mut self, paths: Vec<PathBuf>) {
+        self.resolved_deny_read = paths.iter().map(|path| resolve_root(path)).collect();
+        self.deny_read = paths;
     }
 
     fn outside_decision(&self, access: Access) -> Decision {
@@ -428,6 +577,21 @@ impl SandboxPolicy {
             Decision::Deny
         }
     }
+}
+
+fn resolve_root(root: &Path) -> PathBuf {
+    resolve_access_path(root).unwrap_or_else(|| root.to_path_buf())
+}
+
+#[cfg(not(windows))]
+fn resolved_runtime_read_roots() -> &'static [PathBuf] {
+    static RESOLVED: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    RESOLVED.get_or_init(|| {
+        runtime_read_roots()
+            .iter()
+            .map(|root| resolve_root(Path::new(root)))
+            .collect()
+    })
 }
 
 fn merge_paths(left: &[PathBuf], right: &[PathBuf]) -> Vec<PathBuf> {
@@ -673,11 +837,11 @@ mod tests {
             "已授权的 full 仍可读取"
         );
         policy.mode = SessionPermission::Workspace;
-        policy.deny_read = vec![directory.path().to_owned()];
+        policy.set_deny_read(vec![directory.path().to_owned()]);
         policy.inherit_read_denials(&source, &mirror);
         assert!(policy.denies_read(&mirror), "父目录拒读也要覆盖镜像");
         std::fs::remove_file(&mirror).unwrap();
-        policy.deny_read = vec![source.clone()];
+        policy.set_deny_read(vec![source.clone()]);
         policy.inherit_read_denials(&source, &mirror);
         assert!(policy.denies_read(&mirror), "镜像未生成时也要继承拒读");
     }
@@ -858,6 +1022,115 @@ mod tests {
         assert_eq!(
             policy.check(Path::new("/var/tmp/other/out.log"), Access::Write),
             Decision::Ask
+        );
+    }
+
+    #[test]
+    fn nonexistent_roots_and_dynamic_config_updates_keep_exact_semantics() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let work = dir.path().join("work");
+        let dynamic_root = dir.path().join("dynamic-root");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&dynamic_root).unwrap();
+
+        let mut cfg = config();
+        cfg.extra_read_paths = vec![PathBuf::from("/nix/nonexistent-moc-root")];
+        let policy_before = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            work.clone(),
+            &cfg,
+            &SandboxGrants::default(),
+            &SandboxGrants::default(),
+            None,
+        );
+        assert_eq!(
+            policy_before.check(
+                Path::new("/nix/nonexistent-moc-root/store/file"),
+                Access::Read
+            ),
+            Decision::Allow,
+            "不存在的静态/扩展根目录仍应按词法前缀放行"
+        );
+        assert_eq!(
+            policy_before.check(&dynamic_root.join("a.txt"), Access::Read),
+            Decision::Ask
+        );
+
+        // 配置更新加入新的动态根目录后，新构造的策略必须立即反映，不复用旧根缓存。
+        cfg.extra_read_paths.push(dynamic_root.clone());
+        let policy_after = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            work,
+            &cfg,
+            &SandboxGrants::default(),
+            &SandboxGrants::default(),
+            None,
+        );
+        assert_eq!(
+            policy_after.check(&dynamic_root.join("a.txt"), Access::Read),
+            Decision::Allow
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_canonicalized_roots_preserve_symlink_boundary_and_do_not_recanonicalize_roots() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        let real_work = dir.path().join("real-work");
+        let real_extra = dir.path().join("real-extra");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&real_work).unwrap();
+        std::fs::create_dir_all(&real_extra).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let link_work = dir.path().join("link-work");
+        let link_extra = dir.path().join("link-extra");
+        symlink(&real_work, &link_work).unwrap();
+        symlink(&real_extra, &link_extra).unwrap();
+
+        let escape_link = real_work.join("escape");
+        symlink(&outside, &escape_link).unwrap();
+
+        let mut cfg = config();
+        cfg.extra_write_paths = vec![link_extra.clone()];
+        cfg.deny_write_paths = vec![link_work.join("locked.txt")];
+        let policy = SandboxPolicy::new(
+            SessionPermission::WorkspaceOnly,
+            link_work.clone(),
+            &cfg,
+            &SandboxGrants::default(),
+            &SandboxGrants::default(),
+            None,
+        );
+
+        assert_eq!(
+            policy.check(&real_work.join("ok.txt"), Access::Write),
+            Decision::Allow,
+            "符号链接工作区根必须匹配真实目标路径"
+        );
+        assert_eq!(
+            policy.check(&real_extra.join("out.txt"), Access::Write),
+            Decision::Allow,
+            "符号链接 extra_write 根必须匹配真实目标路径"
+        );
+        assert_eq!(
+            policy.check(&real_work.join("locked.txt"), Access::Write),
+            Decision::Deny,
+            "符号链接 deny_write 根必须拦截真实路径"
+        );
+        assert_eq!(
+            policy.check(&escape_link.join("pwn.txt"), Access::Write),
+            Decision::Ask,
+            "工作区内指向外部的符号链接目标必须被拦截"
+        );
+
+        // 移除 link_extra 符号链接后，已构造策略仍使用预规范化的真实根（证明 check 不再对根执行 canonicalize）。
+        std::fs::remove_file(&link_extra).unwrap();
+        assert_eq!(
+            policy.check(&real_extra.join("after-unlink.txt"), Access::Write),
+            Decision::Allow
         );
     }
 

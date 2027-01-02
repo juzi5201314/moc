@@ -21,6 +21,7 @@ impl Boundary {
         ctx.permission = SessionPermission::WorkspaceOnly;
         ctx.sandbox_grants = Arc::default();
         ctx.call_grants = Default::default();
+        ctx.authorized_paths.clear();
         ctx.approval = None;
         ctx.allow_agents = false;
         ctx.turbo = Some(self.clone());
@@ -50,6 +51,7 @@ impl Boundary {
             }
         }
         policy.deny_write.push(self.root.join(".git"));
+        policy.rebuild_resolved_roots();
         if !self.readonly
             && let Some(cache) = &self.cache
         {

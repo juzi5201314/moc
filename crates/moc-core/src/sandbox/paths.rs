@@ -1,7 +1,7 @@
 //! 路径权限的公共部分。挂载别名和私有目录只在后端生成，不参与宿主文件授权。
 #[cfg(not(windows))]
-use super::runtime_read_roots;
-use super::{Access, Decision, SandboxPolicy, is_within, resolve_access_path, within_root};
+use super::resolved_runtime_read_roots;
+use super::{Access, Decision, SandboxPolicy, is_within, resolve_access_path};
 use moc_protocol::SessionPermission as Mode;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -202,74 +202,126 @@ impl SandboxPolicy {
                     && !self.worktree_write.is_empty()
                     && (is_within(path, &self.workspace)
                         || self
-                            .worktree_write
+                            .resolved_worktree_write
                             .iter()
+                            .chain(
+                                self.worktree_write
+                                    .get(self.resolved_worktree_write.len()..)
+                                    .into_iter()
+                                    .flatten(),
+                            )
                             .any(|p| p != root && p.starts_with(root) && is_within(path, p))))
         };
-        self.deny_read.iter().any(denies)
-            || (access == Access::Write && self.deny_write.iter().any(denies))
+        self.resolved_deny_read
+            .iter()
+            .chain(
+                self.deny_read
+                    .get(self.resolved_deny_read.len()..)
+                    .into_iter()
+                    .flatten(),
+            )
+            .any(denies)
+            || (access == Access::Write
+                && self
+                    .resolved_deny_write
+                    .iter()
+                    .chain(
+                        self.deny_write
+                            .get(self.resolved_deny_write.len()..)
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .any(denies))
     }
 
     pub(crate) fn check(&self, path: &Path, access: Access) -> Decision {
-        self.path_decision(path, access, false)
+        self.check_with_resolved(path, access).0
+    }
+
+    /// 判定路径访问并同时返回目标路径的规范化落点（用于单次调用授权缓存）。
+    pub(crate) fn check_with_resolved(
+        &self,
+        path: &Path,
+        access: Access,
+    ) -> (Decision, Option<PathBuf>) {
+        self.path_decision_with_resolved(path, access, false)
     }
 
     pub(crate) fn path_decision(&self, path: &Path, access: Access, shell: bool) -> Decision {
-        if self.turbo
-            && access == Access::Write
-            && !shell
-            && !resolve_access_path(path).is_some_and(|p| p.starts_with(&self.workspace))
-        {
-            return Decision::Deny;
-        }
+        self.path_decision_with_resolved(path, access, shell).0
+    }
+
+    fn path_decision_with_resolved(
+        &self,
+        path: &Path,
+        access: Access,
+        shell: bool,
+    ) -> (Decision, Option<PathBuf>) {
         if self.read_only && access == Access::Write && !shell {
-            return Decision::Deny;
+            return (Decision::Deny, None);
         }
-        if self.mode.is_unsandboxed() {
-            return Decision::Allow;
+        let turbo_write = self.turbo && access == Access::Write && !shell;
+        if self.mode.is_unsandboxed() && !turbo_write {
+            return (Decision::Allow, None);
         }
         let Some(path) = resolve_access_path(path) else {
-            return self.outside_decision(access);
+            return (
+                if turbo_write {
+                    Decision::Deny
+                } else {
+                    self.outside_decision(access)
+                },
+                None,
+            );
         };
+        if turbo_write && !path.starts_with(&self.workspace) {
+            return (Decision::Deny, Some(path));
+        }
+        if self.mode.is_unsandboxed() {
+            return (Decision::Allow, Some(path));
+        }
         #[cfg(windows)]
         if super::windows::landing(&path).is_err() {
-            return Decision::Deny;
+            return (Decision::Deny, Some(path));
         }
         if self.denied(&path, access) {
-            return Decision::Deny;
+            return (Decision::Deny, Some(path));
         }
         // 仓库内的逐文件检查不必反复遍历工具目录和复核所有宿主身份。
         if (!self.read_only || access == Access::Read) && is_within(&path, &self.workspace) {
-            return Decision::Allow;
+            return (Decision::Allow, Some(path));
         }
         #[cfg(windows)]
         let host_read = self.mode != Mode::WorkspaceOnly && super::windows::fixed(&path)
             || super::windows::runtime_read(&path);
         #[cfg(not(windows))]
         let host_read = self.mode != Mode::WorkspaceOnly
-            || runtime_read_roots()
+            || resolved_runtime_read_roots()
                 .iter()
-                .any(|root| within_root(&path, Path::new(root)));
+                .any(|root| is_within(&path, root));
         if access == Access::Read && host_read {
-            return Decision::Allow;
+            return (Decision::Allow, Some(path));
         }
-        if !shell
-            && (self.grant_write.iter().any(|p| within_root(&path, p))
-                || (access == Access::Read
-                    && self.grant_read.iter().any(|p| within_root(&path, p)))
+        if !shell {
+            let resolved_roots = match access {
+                Access::Write => &self.resolved_write_roots,
+                Access::Read => &self.resolved_read_roots,
+            };
+            if resolved_roots.iter().any(|root| is_within(&path, root))
                 || self
                     .allowed_dirs
                     .iter()
-                    .any(|rule| rule.matches_sandbox_path(&path)))
-        {
-            return Decision::Allow;
+                    .any(|rule| rule.matches_sandbox_path(&path))
+            {
+                return (Decision::Allow, Some(path));
+            }
         }
         if self.roots(shell).iter().any(|root| {
             (access == Access::Read || root.access == Access::Write) && is_within(&path, root.path)
         }) {
-            Decision::Allow
+            (Decision::Allow, Some(path))
         } else {
-            self.outside_decision(access)
+            (self.outside_decision(access), Some(path))
         }
     }
 }

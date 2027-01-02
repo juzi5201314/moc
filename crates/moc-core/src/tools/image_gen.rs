@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 use super::{
-    Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, ensure_path_access, normalized, schema,
+    Tier, Tool, ToolCtx, ToolError, ToolOutcome, ToolOutput, ensure_path_access,
+    ensure_read_not_denied, normalized, recheck_path_access, schema,
 };
 use crate::ResolvedModel;
 use crate::concurrency::RequestPriority;
@@ -258,7 +259,7 @@ async fn run_image_gen(ctx: &ToolCtx, raw_args: Value) -> Result<ToolOutcome, To
                 "output_path must be a workspace filesystem path; omit output_path to save under artifact://images/.",
             ));
         }
-        ensure_path_access(ctx, target, Access::Write)?;
+        ensure_path_access(ctx, target, Access::Write).await?;
     }
 
     let n = args.n.unwrap_or(1);
@@ -319,7 +320,7 @@ async fn run_image_gen(ctx: &ToolCtx, raw_args: Value) -> Result<ToolOutcome, To
         let info = inspect_image_bytes(&item.bytes, item.mime_hint.as_deref());
         let (disk_path, display_target, artifact_uri) = if let Some(target) = output_path {
             let dest = build_workspace_output_path(&ctx.cwd, target, index, total, info.extension)?;
-            ensure_path_access(ctx, &dest.to_string_lossy(), Access::Write)?;
+            recheck_path_access(ctx, &dest.to_string_lossy(), Access::Write).await?;
             write_bytes_atomic(&dest, &item.bytes).await?;
             let display = workspace_display_path(&ctx.cwd, &dest);
             (dest, display, None)
@@ -649,15 +650,9 @@ async fn load_reference_images(
         } else {
             let path = resolve_local_path(&ctx.cwd, token);
             if !is_in_session_uploads(&ctx.paths, &path) {
-                ensure_path_access(ctx, &path.to_string_lossy(), Access::Read)?;
-            } else if ctx.sandbox_policy().denies_read(&path) {
-                return Err(ToolError::new(
-                    "E_SANDBOX_DENIED",
-                    format!(
-                        "read access to {} is denied by sandbox policy",
-                        path.display()
-                    ),
-                ));
+                ensure_path_access(ctx, &path.to_string_lossy(), Access::Read).await?;
+            } else {
+                ensure_read_not_denied(ctx, &path).await?;
             }
             loaded.push(read_image_file(&path, idx + 1).await?);
         }
@@ -1275,6 +1270,7 @@ image_gen = true
 [sandbox]
 # 测试工作区和越界目标都位于临时目录，不能把父目录共享给工具。
 share_host_tmp = false
+
 [models.roles]
 image_gen = "oa/gpt-img"
 
@@ -1408,6 +1404,7 @@ image_gen = true
             sandbox_grants: runtime.sandbox_grants(&epoch),
             permission_epoch: epoch,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            authorized_paths: Vec::new(),
             approval: None,
             sandbox_scratch: runtime.sandbox_scratch.clone(),
             turbo: None,

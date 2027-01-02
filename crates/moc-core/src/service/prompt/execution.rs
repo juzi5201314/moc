@@ -1312,6 +1312,7 @@ fn run_prepared<'a>(
                 sandbox_support: inner.sandbox_support.clone(),
                 sandbox_grants: grants_owner.sandbox_grants(&epoch),
                 call_grants: crate::sandbox::SandboxGrants::default(),
+                authorized_paths: Vec::new(),
                 approval: None,
                 sandbox_scratch: runtime.sandbox_scratch.clone(),
                 turbo: None,

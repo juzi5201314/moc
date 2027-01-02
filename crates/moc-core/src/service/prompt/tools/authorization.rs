@@ -79,47 +79,55 @@ pub(super) async fn check_bash_guard(
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
         let grants = ctx.sandbox_grants.read().dangerous.clone();
-        let protected_caches = if os_sandboxed {
-            Vec::new()
-        } else {
-            crate::worktree::hydrate::shared_cache_dirs(&ctx.cwd, &config)
-        };
-        let merged_env = if protected_caches.is_empty() {
-            None
-        } else {
-            let wt_env = crate::worktree::hydrate::resolve_worktree_env(&ctx.cwd, &config);
-            if wt_env.is_empty() {
+        let command_owned = command.to_owned();
+        let workspace = ctx.cwd.clone();
+        let cwd_owned = cwd.to_path_buf();
+        let env_owned = extra_env.clone();
+        let verdict = moc_shared::task::spawn_blocking(move || {
+            let protected_caches = if os_sandboxed {
+                Vec::new()
+            } else {
+                crate::worktree::hydrate::shared_cache_dirs(&workspace, &config)
+            };
+            let merged_env = if protected_caches.is_empty() {
                 None
             } else {
-                let mut map = extra_env.clone().unwrap_or_default();
-                for (k, v) in wt_env {
-                    map.entry(k).or_insert(v);
+                let wt_env = crate::worktree::hydrate::resolve_worktree_env(&workspace, &config);
+                if wt_env.is_empty() {
+                    None
+                } else {
+                    let mut map = env_owned.clone().unwrap_or_default();
+                    for (k, v) in wt_env {
+                        map.entry(k).or_insert(v);
+                    }
+                    Some(map)
                 }
-                Some(map)
-            }
-        };
-        let guard_ctx = GuardContext {
-            shell_kind,
-            workspace: &ctx.cwd,
-            cwd,
-            env: merged_env.as_ref().or(extra_env.as_ref()),
-            safety_guard: config.tools.bash.safety_guard,
-            deny_patterns: &config.tools.bash.deny_patterns,
-            explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
-            grants: &grants,
-            allowed_dirs: &config.sandbox.allowed_dirs,
-            allowed_commands: &config.sandbox.allowed_commands,
-            os_sandboxed,
-        };
-        let finding =
-            match guard_command_with_protected_caches(command, &guard_ctx, &protected_caches) {
-                Err(error) => return Ok(Some(error.into_outcome())),
-                Ok(GuardVerdict::Allow) => return Ok(None),
-                Ok(GuardVerdict::Reject { code, message }) => {
-                    return Ok(Some(ToolOutcome::failure(code, message)));
-                }
-                Ok(GuardVerdict::Confirm(finding)) => finding,
             };
+            let guard_ctx = GuardContext {
+                shell_kind,
+                workspace: &workspace,
+                cwd: &cwd_owned,
+                env: merged_env.as_ref().or(env_owned.as_ref()),
+                safety_guard: config.tools.bash.safety_guard,
+                deny_patterns: &config.tools.bash.deny_patterns,
+                explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
+                grants: &grants,
+                allowed_dirs: &config.sandbox.allowed_dirs,
+                allowed_commands: &config.sandbox.allowed_commands,
+                os_sandboxed,
+            };
+            guard_command_with_protected_caches(&command_owned, &guard_ctx, &protected_caches)
+        })
+        .await
+        .map_err(|error| CoreError::Tool(format!("bash guard task failed: {error}")))?;
+        let finding = match verdict {
+            Err(error) => return Ok(Some(error.into_outcome())),
+            Ok(GuardVerdict::Allow) => return Ok(None),
+            Ok(GuardVerdict::Reject { code, message }) => {
+                return Ok(Some(ToolOutcome::failure(code, message)));
+            }
+            Ok(GuardVerdict::Confirm(finding)) => finding,
+        };
         if ctx.catalog.evidence_reviewer() {
             return Ok(Some(ToolOutcome::failure(
                 "E_DENIED",
@@ -227,14 +235,11 @@ pub(super) async fn authorize(
     if ctx.permission.is_unsandboxed() {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
-    let policy = ctx.sandbox_policy();
     match tool_name {
         "bash" => authorize_bash(ctx, tool_call_id, arguments).await,
-        "read" | "find" | "grep" => {
-            authorize_read(ctx, tool_call_id, tool_name, arguments, &policy).await
-        }
-        "write" | "edit" => authorize_write(ctx, tool_call_id, tool_name, arguments, &policy).await,
-        "image_gen" => authorize_image_gen(ctx, tool_call_id, arguments, &policy).await,
+        "read" | "find" | "grep" => authorize_read(ctx, tool_call_id, tool_name, arguments).await,
+        "write" | "edit" => authorize_write(ctx, tool_call_id, tool_name, arguments).await,
+        "image_gen" => authorize_image_gen(ctx, tool_call_id, arguments).await,
         _ => Ok(Authorization::Allowed(AllowedExecution::current(ctx))),
     }
 }
@@ -244,62 +249,107 @@ pub(super) async fn authorize_read(
     tool_call_id: &str,
     tool_name: &str,
     arguments: &Value,
-    policy: &crate::sandbox::SandboxPolicy,
 ) -> Result<Authorization, CoreError> {
-    let targets = match read_approvals(&ctx.cwd, tool_name, arguments, policy) {
-        Ok(targets) if targets.is_empty() => {
-            return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+    let targets = read_targets(&ctx.cwd, tool_name, arguments);
+    if targets.is_empty() {
+        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+    }
+    let inputs = ctx.sandbox_policy_inputs();
+    let (approved, denied, ask) = moc_shared::task::spawn_blocking(move || {
+        let policy = inputs.build();
+        let mut approved = Vec::new();
+        let mut ask = Vec::new();
+        for path in targets {
+            let (decision, resolved) =
+                policy.check_with_resolved(&path, crate::sandbox::Access::Read);
+            match decision {
+                crate::sandbox::Decision::Allow => {
+                    if let Some(resolved) = resolved {
+                        approved.push(crate::sandbox::AuthorizedPath {
+                            requested: path,
+                            resolved,
+                            access: crate::sandbox::Access::Read,
+                        });
+                    }
+                }
+                crate::sandbox::Decision::Deny => return (approved, Some(path), ask),
+                crate::sandbox::Decision::Ask => ask.push(path),
+            }
         }
-        Ok(targets) => targets,
-        Err(path) => {
-            return Ok(Authorization::SandboxDenied(format!(
-                "read access to {} is denied by sandbox.deny_read_paths",
-                path.display()
-            )));
-        }
-    };
-    let paths: Vec<_> = targets.iter().map(|p| p.display().to_string()).collect();
+        ask.sort_unstable();
+        ask.dedup();
+        (approved, None, ask)
+    })
+    .await
+    .map_err(|error| CoreError::Tool(format!("sandbox read check failed: {error}")))?;
+    if let Some(path) = denied {
+        return Ok(Authorization::SandboxDenied(format!(
+            "read access to {} is denied by sandbox.deny_read_paths",
+            path.display()
+        )));
+    }
+    if ask.is_empty() {
+        let mut allowed = AllowedExecution::current(ctx);
+        allowed.authorized_paths = approved;
+        return Ok(Authorization::Allowed(allowed));
+    }
+    let paths: Vec<_> = ask.iter().map(|p| p.display().to_string()).collect();
     let title = t!("core.err.sandbox_read", target = paths.join(", ")).into_owned();
     let details = moc_protocol::methods::PermissionDetails {
         heading: Some(t!("core.err.sandbox_read_heading").into_owned()),
         paths,
         ..Default::default()
     };
-    request_paths(
+    match request_paths(
         ctx,
         tool_call_id,
         tool_name,
-        targets,
+        ask,
         crate::sandbox::Access::Read,
         title,
         None,
         Some(details),
         None,
     )
-    .await
+    .await?
+    {
+        Authorization::Allowed(mut granted) => {
+            granted.authorized_paths.extend(approved);
+            Ok(Authorization::Allowed(granted))
+        }
+        other => Ok(other),
+    }
+}
+
+fn read_targets(
+    cwd: &std::path::Path,
+    tool_name: &str,
+    arguments: &Value,
+) -> Vec<std::path::PathBuf> {
+    let batch = arguments
+        .get("paths")
+        .filter(|_| tool_name == "grep")
+        .and_then(Value::as_array);
+    arguments
+        .get("path")
+        .into_iter()
+        .chain(batch.into_iter().flatten())
+        .filter_map(Value::as_str)
+        .filter(|target| !crate::resources::is_resource_uri(target))
+        .map(|target| absolute_target(cwd, std::path::Path::new(target)))
+        .collect()
 }
 
 /// 任一搜索根被禁止时拒绝整个请求，其余需要授权的根合并询问。
+#[cfg(test)]
 pub(super) fn read_approvals(
     cwd: &std::path::Path,
     tool_name: &str,
     arguments: &Value,
     policy: &crate::sandbox::SandboxPolicy,
 ) -> Result<Vec<std::path::PathBuf>, std::path::PathBuf> {
-    let batch = arguments
-        .get("paths")
-        .filter(|_| tool_name == "grep")
-        .and_then(Value::as_array);
-    let targets = arguments
-        .get("path")
-        .into_iter()
-        .chain(batch.into_iter().flatten());
     let mut ask = Vec::new();
-    for target in targets.filter_map(Value::as_str) {
-        if crate::resources::is_resource_uri(target) {
-            continue;
-        }
-        let path = absolute_target(cwd, std::path::Path::new(target));
+    for path in read_targets(cwd, tool_name, arguments) {
         match policy.check(&path, crate::sandbox::Access::Read) {
             crate::sandbox::Decision::Allow => {}
             crate::sandbox::Decision::Deny => return Err(path),
@@ -353,27 +403,52 @@ pub(super) async fn authorize_write(
     tool_call_id: &str,
     tool_name: &str,
     arguments: &Value,
-    policy: &crate::sandbox::SandboxPolicy,
 ) -> Result<Authorization, CoreError> {
     let targets = match write_targets(&ctx.cwd, tool_name, arguments) {
         Ok(targets) => targets,
         Err(_) => return Ok(Authorization::Allowed(AllowedExecution::current(ctx))),
     };
-    let mut outside = Vec::new();
-    for target in targets {
-        match policy.check(&target, crate::sandbox::Access::Write) {
-            crate::sandbox::Decision::Allow => {}
-            crate::sandbox::Decision::Deny => {
-                return Ok(Authorization::SandboxDenied(format!(
-                    "write access to {} is denied by sandbox.deny_write_paths",
-                    target.display()
-                )));
+    if targets.is_empty() {
+        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+    }
+    let inputs = ctx.sandbox_policy_inputs();
+    let (approved, denied, outside) = moc_shared::task::spawn_blocking(move || {
+        let policy = inputs.build();
+        let mut approved = Vec::new();
+        let mut outside = Vec::new();
+        for target in targets {
+            let (decision, resolved) =
+                policy.check_with_resolved(&target, crate::sandbox::Access::Write);
+            match decision {
+                crate::sandbox::Decision::Allow => {
+                    if let Some(resolved) = resolved {
+                        approved.push(crate::sandbox::AuthorizedPath {
+                            requested: target,
+                            resolved,
+                            access: crate::sandbox::Access::Write,
+                        });
+                    }
+                }
+                crate::sandbox::Decision::Deny => {
+                    return (approved, Some(target), outside);
+                }
+                crate::sandbox::Decision::Ask => outside.push(target),
             }
-            crate::sandbox::Decision::Ask => outside.push(target),
         }
+        (approved, None, outside)
+    })
+    .await
+    .map_err(|error| CoreError::Tool(format!("sandbox write check failed: {error}")))?;
+    if let Some(target) = denied {
+        return Ok(Authorization::SandboxDenied(format!(
+            "write access to {} is denied by sandbox.deny_write_paths",
+            target.display()
+        )));
     }
     if outside.is_empty() {
-        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+        let mut allowed = AllowedExecution::current(ctx);
+        allowed.authorized_paths = approved;
+        return Ok(Authorization::Allowed(allowed));
     }
     let path_list: Vec<String> = outside
         .iter()
@@ -412,7 +487,7 @@ pub(super) async fn authorize_write(
         note: Some(t!("core.err.perm_write_note", perm = ctx.permission.as_str()).into_owned()),
         ..Default::default()
     };
-    request_paths(
+    match request_paths(
         ctx,
         tool_call_id,
         tool_name,
@@ -423,7 +498,14 @@ pub(super) async fn authorize_write(
         Some(details),
         diff,
     )
-    .await
+    .await?
+    {
+        Authorization::Allowed(mut granted) => {
+            granted.authorized_paths.extend(approved);
+            Ok(Authorization::Allowed(granted))
+        }
+        other => Ok(other),
+    }
 }
 
 /// `image_gen` 的沙盒授权：检查本地参考图读权限与显式 `output_path` 写权限。
@@ -431,24 +513,92 @@ async fn authorize_image_gen(
     ctx: &ToolCtx,
     tool_call_id: &str,
     arguments: &Value,
-    policy: &crate::sandbox::SandboxPolicy,
 ) -> Result<Authorization, CoreError> {
     let (read_targets, write_targets) =
         crate::tools::image_gen::sandbox_paths(&ctx.cwd, &ctx.paths, arguments);
-    let mut ask_reads = Vec::new();
-    for target in read_targets {
-        match policy.check(&target, crate::sandbox::Access::Read) {
-            crate::sandbox::Decision::Allow => {}
-            crate::sandbox::Decision::Deny => {
-                return Ok(Authorization::SandboxDenied(format!(
-                    "read access to {} is denied by sandbox.deny_read_paths",
-                    target.display()
-                )));
+    if read_targets.is_empty() && write_targets.is_empty() {
+        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+    }
+    let inputs = ctx.sandbox_policy_inputs();
+    let (approved_reads, denied_read, ask_reads, approved_writes, denied_write, ask_writes) =
+        moc_shared::task::spawn_blocking(move || {
+            let policy = inputs.build();
+            let mut approved_reads = Vec::new();
+            let mut ask_reads = Vec::new();
+            for target in read_targets {
+                let (decision, resolved) =
+                    policy.check_with_resolved(&target, crate::sandbox::Access::Read);
+                match decision {
+                    crate::sandbox::Decision::Allow => {
+                        if let Some(resolved) = resolved {
+                            approved_reads.push(crate::sandbox::AuthorizedPath {
+                                requested: target,
+                                resolved,
+                                access: crate::sandbox::Access::Read,
+                            });
+                        }
+                    }
+                    crate::sandbox::Decision::Deny => {
+                        return (
+                            approved_reads,
+                            Some(target),
+                            ask_reads,
+                            Vec::new(),
+                            None,
+                            Vec::new(),
+                        );
+                    }
+                    crate::sandbox::Decision::Ask => ask_reads.push(target),
+                }
             }
-            crate::sandbox::Decision::Ask => ask_reads.push(target),
-        }
+            let mut approved_writes = Vec::new();
+            let mut ask_writes = Vec::new();
+            for target in write_targets {
+                let (decision, resolved) =
+                    policy.check_with_resolved(&target, crate::sandbox::Access::Write);
+                match decision {
+                    crate::sandbox::Decision::Allow => {
+                        if let Some(resolved) = resolved {
+                            approved_writes.push(crate::sandbox::AuthorizedPath {
+                                requested: target,
+                                resolved,
+                                access: crate::sandbox::Access::Write,
+                            });
+                        }
+                    }
+                    crate::sandbox::Decision::Deny => {
+                        return (
+                            approved_reads,
+                            None,
+                            ask_reads,
+                            approved_writes,
+                            Some(target),
+                            ask_writes,
+                        );
+                    }
+                    crate::sandbox::Decision::Ask => ask_writes.push(target),
+                }
+            }
+            (
+                approved_reads,
+                None,
+                ask_reads,
+                approved_writes,
+                None,
+                ask_writes,
+            )
+        })
+        .await
+        .map_err(|error| CoreError::Tool(format!("sandbox image_gen check failed: {error}")))?;
+
+    if let Some(target) = denied_read {
+        return Ok(Authorization::SandboxDenied(format!(
+            "read access to {} is denied by sandbox.deny_read_paths",
+            target.display()
+        )));
     }
     let mut allowed = AllowedExecution::current(ctx);
+    allowed.authorized_paths.extend(approved_reads);
     if !ask_reads.is_empty() {
         let path_list: Vec<String> = ask_reads.iter().map(|p| p.display().to_string()).collect();
         let details = moc_protocol::methods::PermissionDetails {
@@ -471,24 +621,19 @@ async fn authorize_image_gen(
         {
             Authorization::Allowed(granted) => {
                 allowed.call_grants.merge(granted.call_grants);
+                allowed.authorized_paths.extend(granted.authorized_paths);
             }
             other => return Ok(other),
         }
     }
 
-    let mut ask_writes = Vec::new();
-    for target in write_targets {
-        match policy.check(&target, crate::sandbox::Access::Write) {
-            crate::sandbox::Decision::Allow => {}
-            crate::sandbox::Decision::Deny => {
-                return Ok(Authorization::SandboxDenied(format!(
-                    "write access to {} is denied by sandbox.deny_write_paths",
-                    target.display()
-                )));
-            }
-            crate::sandbox::Decision::Ask => ask_writes.push(target),
-        }
+    if let Some(target) = denied_write {
+        return Ok(Authorization::SandboxDenied(format!(
+            "write access to {} is denied by sandbox.deny_write_paths",
+            target.display()
+        )));
     }
+    allowed.authorized_paths.extend(approved_writes);
     if !ask_writes.is_empty() {
         let path_list: Vec<String> = ask_writes.iter().map(|p| p.display().to_string()).collect();
         let paths = path_list.join("\n");
@@ -521,6 +666,7 @@ async fn authorize_image_gen(
         {
             Authorization::Allowed(granted) => {
                 allowed.call_grants.merge(granted.call_grants);
+                allowed.authorized_paths.extend(granted.authorized_paths);
             }
             other => return Ok(other),
         }
@@ -572,26 +718,69 @@ pub(super) async fn request_paths(
         PermissionAnswer::Dismissed => Ok(Authorization::Denied),
         PermissionAnswer::Interrupted => Ok(Authorization::Interrupted),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
-            let mut grants = crate::sandbox::SandboxGrants::default();
-            for target in &targets {
-                grants.grant_path(target, access);
-            }
+            let (grants, authorized_paths) = moc_shared::task::spawn_blocking(move || {
+                let mut grants = crate::sandbox::SandboxGrants::default();
+                let mut authorized_paths = Vec::with_capacity(targets.len());
+                for target in targets {
+                    if let Some(resolved) = crate::sandbox::resolve_access_path(&target) {
+                        grants.grant_resolved_path(resolved.clone(), access);
+                        authorized_paths.push(crate::sandbox::AuthorizedPath {
+                            requested: target,
+                            resolved,
+                            access,
+                        });
+                    }
+                }
+                (grants, authorized_paths)
+            })
+            .await
+            .map_err(|error| CoreError::Tool(format!("sandbox grant resolution failed: {error}")))?;
             Ok(Authorization::Allowed(AllowedExecution {
                 permission: ctx.permission,
                 call_grants: grants,
+                authorized_paths,
                 policy: ctx.launch_policy(),
             }))
         }
         PermissionAnswer::Selected(option) => {
             if let Some(chosen) = planned.into_iter().find(|item| item.scope.id == option) {
+                let grant_paths = chosen.grant;
+                let (resolved_grants, authorized_paths) = moc_shared::task::spawn_blocking(move || {
+                    let resolved_grants: Vec<_> = grant_paths
+                        .iter()
+                        .filter_map(|target| crate::sandbox::resolve_access_path(target))
+                        .collect();
+                    let authorized_paths: Vec<_> = targets
+                        .into_iter()
+                        .filter_map(|target| {
+                            crate::sandbox::resolve_access_path(&target).map(|resolved| {
+                                crate::sandbox::AuthorizedPath {
+                                    requested: target,
+                                    resolved,
+                                    access,
+                                }
+                            })
+                        })
+                        .collect();
+                    (resolved_grants, authorized_paths)
+                })
+                .await
+                .map_err(|error| {
+                    CoreError::Tool(format!("sandbox grant resolution failed: {error}"))
+                })?;
                 {
                     let mut grants = ctx.sandbox_grants.write();
-                    for target in &chosen.grant {
-                        grants.grant_path(target, access);
+                    for resolved in resolved_grants {
+                        grants.grant_resolved_path(resolved, access);
                     }
                 }
                 persist_approval(ctx, chosen.persist).await?;
-                Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
+                Ok(Authorization::Allowed(AllowedExecution {
+                    permission: ctx.permission,
+                    call_grants: crate::sandbox::SandboxGrants::default(),
+                    authorized_paths,
+                    policy: ctx.launch_policy(),
+                }))
             } else {
                 Ok(Authorization::Denied)
             }
@@ -665,6 +854,7 @@ pub(super) async fn authorize_bash(
         return Ok(Authorization::Allowed(AllowedExecution {
             permission: target,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            authorized_paths: Vec::new(),
             policy: ctx.launch_policy(),
         }));
     }
@@ -722,6 +912,7 @@ pub(super) async fn authorize_bash(
             Ok(Authorization::Allowed(AllowedExecution {
                 permission: target,
                 call_grants: crate::sandbox::SandboxGrants::default(),
+                authorized_paths: Vec::new(),
                 policy: ctx.launch_policy(),
             }))
         }
@@ -740,6 +931,7 @@ pub(super) async fn authorize_bash(
                 Ok(Authorization::Allowed(AllowedExecution {
                     permission: target,
                     call_grants: crate::sandbox::SandboxGrants::default(),
+                    authorized_paths: Vec::new(),
                     policy: ctx.launch_policy(),
                 }))
             } else {

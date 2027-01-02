@@ -1989,6 +1989,7 @@ async fn test_tool_ctx(
         sandbox_grants: runtime.sandbox_grants(&epoch),
         permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
+        authorized_paths: Vec::new(),
         approval: None,
         sandbox_scratch: runtime.sandbox_scratch.clone(),
         turbo: None,
